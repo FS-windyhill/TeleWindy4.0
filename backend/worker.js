@@ -1,6 +1,6 @@
 const DEFAULT_JOB_TTL_HOURS = 6;
 // ★ 前端只用此版本识别已部署的 Worker；发布新版 worker.js 时同步递增。
-const WORKER_VERSION = "2026.11.24";
+const WORKER_VERSION = "2026.11.29.4";
 const WORKER_PROTOCOL_VERSION = 1;
 const MIN_JOB_TTL_HOURS = 0.25;
 const MAX_JOB_TTL_HOURS = 24;
@@ -268,7 +268,7 @@ export class ProactiveCharacterObject {
       await this.state.storage.put("rerollVersions", Object.fromEntries(Object.entries(versions).slice(-100)));
       return await createJob(new Request(request.url, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, api_url: capsule.apiUrl, api_key: apiKey,
+        body: JSON.stringify({ ...payload, api_url: capsule.apiUrl, api_type: capsule.apiType, api_key: apiKey,
           auth_mode: capsule.credentialMode === "stored_client_key" ? "client_key" : "server_secret",
           proactive_object_name: "" })
       }), this.env, { objectName, messageId, revision });
@@ -410,7 +410,7 @@ export class ProactiveCharacterObject {
         stream: false
       };
       // ★ 这里保存的是实际交给文本模型传输层的请求体；凭据只用于请求头，日志永不保存明文 Key。
-      const logBody = JSON.parse(JSON.stringify(requestBody, (key, value) =>
+      const logBody = JSON.parse(JSON.stringify(ModelApi.body(requestBody, ModelApi.detect(upstream.provider.url, capsule.apiType)), (key, value) =>
         /^(?:api[_-]?key|authorization|access[_-]?token|secret|password)$/i.test(key) ? '[已隐藏]' : value
       ));
       try {
@@ -422,7 +422,7 @@ export class ProactiveCharacterObject {
           source: "Worker",
           trigger: meta.source || "alarm",
           content: JSON.stringify({
-            api_url: sanitizeUrlForLog(upstream.provider.url),
+            api_url: sanitizeUrlForLog(ModelApi.resolve(upstream.provider.url, capsule.apiType, requestBody.model).url),
             auth_mode: credentialMode === "stored_client_key" ? "client_key" : "server_secret",
             ...logBody
           }, null, 2)
@@ -431,7 +431,7 @@ export class ProactiveCharacterObject {
         // ★ 日志写入失败不能阻断已获准的主动判断；模型请求仍按原流程执行。
         console.warn("proactive_request_log_save_failed", { error: sanitizeLogText(logError?.message || String(logError)) });
       }
-      const response = await fetchChatCompletion(upstream.provider, requestBody, "proactive_upstream");
+      const response = await fetchChatCompletion({ ...upstream.provider, apiType: capsule.apiType }, requestBody, "proactive_upstream");
 
       const text = await response.text();
       if (!response.ok) {
@@ -834,7 +834,9 @@ async function createJob(request, env, proactiveReplacement = null) {
   });
 
   const jobPayload = {
-    upstream: upstream.provider,
+    // ★ 服务端模式只排队已匹配的槽位；执行时再读 Secret，轮换密钥也能作用于待执行任务。
+    upstream: { ...(authMode === "server_secret" ? { id: upstream.provider.id, authMode } : upstream.provider),
+      ...(payload.api_type ? { apiType: ModelApi.normalizeType(payload.api_type) } : {}) },
     // ★ 只有角色 DO 创建的 reroll job 才能携带替换定位，普通外部 job 无权指定回填目标。
     proactiveReplacement,
     // ★ 后台普通回复完成后可直接补入同一安装实例的主动角色对象，页面关闭也能衔接上下文。
@@ -967,6 +969,12 @@ async function consumeQueuedJob(message, env) {
 
 async function runJob(jobId, body, env) {
   try {
+    if (body.upstream.authMode === "server_secret") {
+      // ★ 旧版队列可能还带 url 和 apiKey；统一从同一个已选槽位读取当前配置。
+      const provider = buildProviderConfigs(env).find(item => item.id === body.upstream.id);
+      if (!provider?.apiKey || !provider.url) throw new Error("upstream_provider_not_configured");
+      body.upstream = { ...publicProviderConfig(provider), apiType: body.upstream.apiType };
+    }
     const imageDiagnostics = getImageDiagnostics(body.messages, body.vision);
     await appendJobEvent(jobId, env, "job_run_start", {
       provider: body.upstream.id,
@@ -1233,14 +1241,7 @@ async function analyzeVisionImage(vision, env, jobId, ttlSeconds) {
       stream: false
     };
 
-    const response = await fetchWithTimeout(upstream.provider.url, {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${upstream.provider.apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(payload)
-    }, UPSTREAM_TIMEOUT_MS, "vision_upstream");
+    const response = await fetchChatCompletion({ ...upstream.provider, apiType: vision.apiType }, payload, "vision_upstream");
 
     if (!response.ok) {
       throw new Error(`vision_upstream_${response.status}`);
@@ -1296,6 +1297,7 @@ function sanitizeVisionPayload(vision, defaultAuthMode) {
   return {
     image,
     url: normalizeUrl(vision.url),
+    apiType: ModelApi.normalizeType(vision.api_type),
     key: authMode === "server_secret" ? "" : String(vision.key || ""),
     authMode,
     model: sanitizeModel(vision.model || ""),
@@ -1327,21 +1329,14 @@ async function runTodoManagerAgent(agent, env, jobId, ttlSeconds) {
 
     // ★★★★★ 后台 Agent：总路由先判定 START ★★★★★
     // Worker 路径也先只发送轻量路由 prompt；NONE 时直接跳过 TODO executor。
-    const routerResponse = await fetchWithTimeout(upstream.provider.url, {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${upstream.provider.apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
+    const routerResponse = await fetchChatCompletion({ ...upstream.provider, apiType: agent.apiType }, {
         model,
         messages: buildAgentRouterMessages(agent),
         ...(agent.requestBodyExtra || {}),
         temperature: 0,
         max_tokens: Math.min(agent.maxTokens || 1200, 180),
         stream: false
-      })
-    }, UPSTREAM_TIMEOUT_MS, "agent_router_upstream");
+      }, "agent_router_upstream");
 
     if (!routerResponse.ok) throw new Error(`agent_router_upstream_${routerResponse.status}`);
 
@@ -1362,21 +1357,14 @@ async function runTodoManagerAgent(agent, env, jobId, ttlSeconds) {
 
     // ★★★★★ 后台 Agent：TODO 专用执行 START ★★★★★
     // 命中 TODO 后才发送 TODO 详细规则和 TODO 快照，保持多 Agent 扩展时的成本可控。
-    const response = await fetchWithTimeout(upstream.provider.url, {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${upstream.provider.apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
+    const response = await fetchChatCompletion({ ...upstream.provider, apiType: agent.apiType }, {
         model,
         messages: buildTodoAgentMessages(agent),
         temperature: agent.temperature,
         max_tokens: agent.maxTokens,
         ...(agent.requestBodyExtra || {}),
         stream: false
-      })
-    }, UPSTREAM_TIMEOUT_MS, "agent_todo_upstream");
+      }, "agent_todo_upstream");
 
     if (!response.ok) throw new Error(`agent_todo_upstream_${response.status}`);
 
@@ -1884,6 +1872,7 @@ function sanitizeAgentPayload(agent, defaultAuthMode) {
       contactName: cleanAgentText(todo.contact_name || "", 120),
       todoSnapshot: sanitizeTodoSnapshot(todo.todo_snapshot),
       apiUrl: normalizeUrl(todo.api_url),
+      apiType: ModelApi.normalizeType(todo.api_type),
       apiKey: authMode === "server_secret" ? "" : String(todo.api_key || ""),
       authMode,
       model: sanitizeModel(todo.model || ""),
@@ -1961,6 +1950,7 @@ function sanitizeProactiveCapsule(raw) {
     contextRevision: clampInteger(source.contextRevision, 0, Number.MAX_SAFE_INTEGER, 0),
     credentialMode: source.credentialMode === "stored_client_key" ? "stored_client_key" : "server_secret",
     apiUrl: normalizeUrl(source.apiUrl),
+    apiType: ModelApi.normalizeType(source.apiType),
     model: sanitizeModel(source.model || ""),
     temperature: clampNumber(source.temperature, 0, 2, 1),
     maxTokens: clampInteger(source.maxTokens, 1, 4096, 1000),
@@ -2274,18 +2264,17 @@ function addDays(dateKey, days) {
 // ★ 普通后台回复与主动 Alarm 共用同一个文本模型传输入口：
 // 统一请求头、禁止隐式跳转并共用超时策略，避免两条业务链路以后逐渐分叉。
 async function fetchChatCompletion(provider, payload, label) {
-  return await fetchWithTimeout(provider.url, {
+  const body = typeof payload === "string" ? JSON.parse(payload) : payload;
+  const endpoint = ModelApi.resolve(provider.url, provider.apiType, body.model);
+  const response = await fetchWithTimeout(endpoint.url, {
     method: "POST",
-    redirect: "manual",
-    headers: {
-      "Authorization": `Bearer ${provider.apiKey}`,
-      "Content-Type": "application/json",
-      "Accept": "application/json",
-      "Accept-Language": "en-US,en",
-      "User-Agent": "TeleWindy/1.0"
-    },
-    body: typeof payload === "string" ? payload : JSON.stringify(payload)
+    headers: { ...ModelApi.headers(endpoint.type, provider.apiKey),
+      "Accept": "application/json", "Accept-Language": "en-US,en", "User-Agent": "TeleWindy/1.0" },
+    body: JSON.stringify(ModelApi.body(body, endpoint.type))
   }, UPSTREAM_TIMEOUT_MS, label);
+  // ★ 保留失败响应和跳转状态供诊断；仅成功的原生结果转成下游统一结构。
+  if (!response.ok || endpoint.type === "openai") return response;
+  return Response.json(ModelApi.response(await response.json(), endpoint.type));
 }
 
 async function fetchWithTimeout(url, options, timeoutMs, label) {
@@ -2295,6 +2284,9 @@ async function fetchWithTimeout(url, options, timeoutMs, label) {
   try {
     return await fetch(url, {
       ...options,
+      // ★ 所有模型请求（主聊天、主动消息、识图、Agent）都禁止隐式跳转。
+      // Workers 跟随跨域跳转时会转发 Authorization；放在 options 后面，避免调用方意外覆盖。
+      redirect: "manual",
       signal: controller.signal
     });
   } catch (error) {
@@ -2916,3 +2908,197 @@ function getAllowedOrigins(env) {
 function isWildcardOrigin(env) {
   return getAllowedOrigins(env).includes("*");
 }
+
+// ★★★★★ 模型接口工具（自动同步）START ★★★★★
+// =========================================
+// 模型接口协议与地址工具：只生成请求副本，不改用户输入、预设或存储。
+// Worker 需要保持单文件部署；修改后运行 node scripts/sync-model-api.cjs 同步内嵌副本。
+// =========================================
+const ModelApi = (() => {
+    const api = {
+        types: ['auto', 'openai', 'gemini', 'claude'],
+
+        normalizeType(type) { return this.types.includes(type) ? type : 'auto'; },
+
+        // ★ 浏览器共享一个有界内存缓存，按配置值复用；调用方每次重建 settings 副本也不会重复解析。
+        // Worker 默认保持无状态，不能把不同任务的运行配置留在全局；测试可创建独立实例验证复用。
+        createRuntime(limit = 256) {
+            if (!Number.isInteger(limit) || limit < 1 || limit > 4096) throw new RangeError('运行配置缓存容量不正确');
+            const runtime = Object.create(this);
+            Object.defineProperties(runtime, {
+                _runtimeCache: { value: new Map() },
+                _runtimeCacheLimit: { value: limit }
+            });
+            return runtime;
+        },
+
+        cached(key, build) {
+            const cache = this._runtimeCache;
+            if (!cache) return build();
+            if (cache.has(key)) {
+                const value = cache.get(key);
+                // ★ 最近使用的条目移到末尾；超过容量才淘汰，长期切换预设也不会无限占用内存。
+                cache.delete(key);
+                cache.set(key, value);
+                return value;
+            }
+            const value = Object.freeze(build());
+            cache.set(key, value);
+            if (cache.size > this._runtimeCacheLimit) cache.delete(cache.keys().next().value);
+            return value;
+        },
+
+        // ★ 只规范标准版本段；自定义路径和查询参数可能区分大小写，不能把整个地址转小写。
+        path(url) {
+            return url.pathname.replace(/\/+$/, '').replace(/\/v(\d+(?:beta\d*)?)(?=\/|$)/gi,
+                (_, version) => `/v${version.toLowerCase()}`);
+        },
+
+        parse(raw) {
+            const text = String(raw || '').trim();
+            if (!text) throw new Error('请填写 API 地址');
+            const url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+            if (!['https:', 'http:'].includes(url.protocol) || !url.hostname || url.username || url.password) {
+                throw new Error('API 地址格式不正确，请填写 http 或 https 地址');
+            }
+            url.hash = '';
+            return url;
+        },
+
+        detect(raw, selected = 'auto') {
+            return this.base(raw, selected).type;
+        },
+
+        detectParsed(url, selected) {
+            const type = this.normalizeType(selected);
+            if (type !== 'auto') return type;
+            const path = url.pathname.replace(/\/+$/, '');
+            // ★ 路径优先于官方域名：Google 自己也提供 OpenAI 兼容接口，不能仅凭模型名称判断。
+            if (/\/chat\/completions?$/i.test(path) || /\/openai(?:\/|$)/i.test(path)) return 'openai';
+            if (/\/messages$/i.test(path)) return 'claude';
+            if (/:(?:generateContent|streamGenerateContent)$/i.test(path)) return 'gemini';
+            if (/\/v\d+beta\d*\/models$/i.test(path)) return 'gemini';
+            if (url.hostname === 'api.anthropic.com') return 'claude';
+            if (url.hostname === 'generativelanguage.googleapis.com') return 'gemini';
+            return 'openai';
+        },
+
+        // ★ 基础配置只解析一次，同时准备模型列表地址；拉取模型不依赖尚未填写的 Gemini 模型名。
+        base(raw, selected = 'auto') {
+            const input = String(raw || '').trim();
+            const selectedType = this.normalizeType(selected);
+            return this.cached(JSON.stringify(['base', input, selectedType]), () => {
+                const url = this.parse(input);
+                const type = this.detectParsed(url, selectedType);
+                const path = this.path(url);
+                let modelsPath = path;
+                if (type === 'gemini') {
+                    modelsPath = modelsPath.replace(/\/models\/[^/]+:(?:generateContent|streamGenerateContent)$/, '/models');
+                    if (!modelsPath) modelsPath = '/v1beta/models';
+                    else if (!/\/models$/.test(modelsPath)) modelsPath += '/models';
+                } else {
+                    modelsPath = modelsPath.replace(/\/(?:chat\/completions?|messages)$/i, '/models');
+                    if (!modelsPath) modelsPath = '/v1/models';
+                    else if (!/\/models$/.test(modelsPath)) modelsPath += '/models';
+                }
+                return Object.freeze({ type, path, origin: url.origin, search: url.search, hostname: url.hostname,
+                    models: Object.freeze({ type, url: url.origin + modelsPath + url.search, hostname: url.hostname }) });
+            });
+        },
+
+        resolve(raw, selected = 'auto', model = '') {
+            const input = String(raw || '').trim();
+            const selectedType = this.normalizeType(selected);
+            const modelName = String(model || '');
+            return this.cached(JSON.stringify(['chat', input, selectedType, modelName]), () =>
+                this.resolveBase(this.base(input, selectedType), modelName));
+        },
+
+        resolveBase(base, model) {
+            const type = base.type;
+            let path = base.path;
+            const append = suffix => { path += suffix; };
+            if (type === 'gemini') {
+                if (!/:(?:generateContent|streamGenerateContent)$/.test(path)) {
+                    if (!path) path = '/v1beta/models';
+                    else if (/\/v\d+(?:beta\d*)?$/i.test(path)) append('/models');
+                    else if (!/\/models$/.test(path)) append('/models');
+                    const name = String(model || '').replace(/^models\//, '');
+                    if (!name) throw new Error('请填写 Gemini 模型名称');
+                    append(`/${encodeURIComponent(name)}:generateContent`);
+                }
+            } else if (type === 'claude') {
+                if (!path || /\/v\d+$/i.test(path)) append(!path ? '/v1/messages' : '/messages');
+            } else if (!/\/chat\/completions?$/i.test(path)) {
+                // ★ 只有域名时补默认版本；用户填写了 /beta、/proxy/v1 等前缀时保留原路径。
+                if (!path || /\/(?:v\d+(?:beta\d*)?|openai|beta)$/i.test(path)) {
+                    append(!path ? '/v1/chat/completions' : '/chat/completions');
+                }
+            } else {
+                path = path.replace(/\/chat\/completion$/i, '/chat/completions');
+            }
+            return Object.freeze({ type, url: base.origin + path + base.search, hostname: base.hostname });
+        },
+
+        models(raw, selected = 'auto') {
+            return this.base(raw, selected).models;
+        },
+
+        headers(type, key, browserEndpoint = null) {
+            const headers = { 'Content-Type': 'application/json' };
+            if (type === 'claude') Object.assign(headers, { 'x-api-key': key, 'anthropic-version': '2023-06-01' });
+            else if (type === 'gemini') headers['x-goog-api-key'] = key;
+            else headers.Authorization = `Bearer ${key}`;
+            // ★ 官方 Claude 浏览器直连需要此声明；Worker 和自定义中转不额外发送，避免扩大预检要求。
+            // ★ 请求入口直接传已准备的地址描述，不再为判断官方域名重新解析 URL；字符串兼容旧调用方。
+            const hostname = type === 'claude' && browserEndpoint
+                ? (typeof browserEndpoint === 'string' ? this.base(browserEndpoint, type).hostname : browserEndpoint.hostname) : '';
+            if (hostname === 'api.anthropic.com') {
+                headers['anthropic-dangerous-direct-browser-access'] = 'true';
+            }
+            return headers;
+        },
+
+        // ★ 内部统一使用 OpenAI 消息结构，发送前才转换；原生视觉与 Worker 复用同一份适配。
+        body(payload, type) {
+            if (type === 'openai') return payload;
+            const { messages = [], model, max_tokens, temperature, stream, ...extra } = payload;
+            const text = content => Array.isArray(content)
+                ? content.filter(block => block.type === 'text').map(block => block.text || '').join('\n') : String(content || '');
+            const system = messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => text(m.content)).join('\n\n');
+            const turns = messages.filter(m => ['user', 'assistant'].includes(m.role));
+            const blocks = content => (Array.isArray(content) ? content : [{ type: 'text', text: String(content || '') }]).map(block => {
+                if (block.type === 'text') return type === 'claude' ? { type: 'text', text: block.text || '' } : { text: block.text || '' };
+                if (block.type !== 'image_url') return null;
+                const src = String(block.image_url?.url || '');
+                const image = src.match(/^data:(image\/[\w.+-]+);base64,([\s\S]+)$/i);
+                if (image) return type === 'claude'
+                    ? { type: 'image', source: { type: 'base64', media_type: image[1], data: image[2] } }
+                    : { inlineData: { mimeType: image[1], data: image[2] } };
+                if (type === 'claude' && /^https?:\/\//i.test(src)) return { type: 'image', source: { type: 'url', url: src } };
+                throw new Error('原生视觉接口需要 base64 图片，请重新上传图片');
+            }).filter(Boolean);
+            if (type === 'claude') return { ...extra, model, system,
+                messages: turns.map(m => ({ role: m.role, content: blocks(m.content) })),
+                max_tokens: max_tokens || 2048, ...(temperature != null ? { temperature } : {}), stream: false };
+            return { ...extra, contents: turns.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: blocks(m.content) })),
+                ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+                generationConfig: { maxOutputTokens: max_tokens || 2048, ...(temperature != null ? { temperature } : {}),
+                    ...(extra.generationConfig || {}) } };
+        },
+
+        // ★ Worker 下游仍接收统一结果结构；原始用量字段保留，兼容已有账本与缓存统计。
+        response(data, type) {
+            if (type === 'openai') return data;
+            const blocks = type === 'claude' ? data.content : data.candidates?.[0]?.content?.parts;
+            const content = (blocks || []).map(block => block.type === 'thinking' || block.thought
+                ? `<think>\n${block.thinking || block.text || ''}\n</think>` : block.text || '').filter(Boolean).join('\n\n');
+            if (!content) throw new Error('模型没有返回有效内容，请检查接口格式或服务商返回结果');
+            return { choices: [{ message: { role: 'assistant', content } }], usage: data.usage || data.usageMetadata };
+        }
+    };
+    // ★ 缓存只属于当前浏览器页面；刷新后自然重建，不进入 IndexedDB / 预设 / 云备份。
+    return typeof window !== 'undefined' && typeof document !== 'undefined' ? api.createRuntime() : api;
+})();
+if (typeof module !== 'undefined' && module.exports) module.exports = ModelApi;
+// ★★★★★ 模型接口工具（自动同步）END ★★★★★

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('script.js', 'utf8');
 function block(start, end) { const i = source.indexOf(start); const j = source.indexOf(end, i); assert.ok(i >= 0 && j > i); return source.slice(i, j); }
-const context = vm.createContext({ console, Date, Intl, Set, window: { crypto: require('node:crypto').webcrypto }, CONFIG: { DEFAULT: { PROACTIVE_MESSAGES: {
+const context = vm.createContext({ ModelApi: require('../js/model-api.js'), console, Date, Intl, Set, window: { crypto: require('node:crypto').webcrypto }, CONFIG: { DEFAULT: { PROACTIVE_MESSAGES: {
     enabled: true, characterIds: ['char'], executionMode: 'frontend', privateWorkerCredentialConsent: true,
     localRuntimeByChar: {}, lastLocalCheckAtByChar: {}, nextLocalWakeAtByChar: {}, workerStatusByChar: {}
 } } }, STATE: { settings: { API_URL: 'https://api.example.com/v1/chat/completions', API_KEY: 'front-key', MODEL: 'model',

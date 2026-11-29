@@ -1,3 +1,5 @@
+// ★ 主动消息胶囊现在在请求边界解析地址，测试加载真实协议工具。
+global.ModelApi = require('../js/model-api.js');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

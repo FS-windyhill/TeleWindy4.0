@@ -18,6 +18,16 @@ Cloudflare 首次部署给出的 `workers.dev` 地址在中国大陆网络通常
 
 ## 以后怎么更新
 
+### 接口类型与基础地址
+
+文字和视觉模型可以分别选择“自动识别 / OpenAI 兼容 / Gemini 原生 / Claude 原生”。设置和预设保留用户填写的地址；请求时才补全接口路径。只填 `api.deepseek.com` 即可使用默认聊天接口；自定义中转提供原生接口时，请明确选择对应类型。完整接口路径及查询参数会保留。
+
+私人 Worker 的原生文字、视觉和主动消息适配需要 Worker `2026.11.29.3` 或更新版本。更新后的 Worker 仍为单文件，不需要新增绑定。模型协议工具统一维护在 `js/model-api.js`；修改后运行 `node scripts/sync-model-api.cjs`，再运行 `node --test tests/model-api.test.cjs tests/worker-model-api.test.mjs`，即可同步并检查 Worker 内嵌副本。
+
+浏览器会按“原始地址、接口类型、模型”复用内存中的运行配置，聊天、识图、连接测试和拉取模型共用解析结果。配置变化时生成新结果，刷新页面后重新准备；数据库、预设和备份仍只保存原始配置。缓存最多保留 256 个基础配置或聊天地址条目，按最近使用情况淘汰；不会缓存请求头或模型 Key。Worker 不启用全局运行配置缓存，避免在不同任务间保留请求配置。
+
+### 同步 Worker 程序
+
 你的 GitHub 仓库会每 6 小时检查一次公开的 `main/backend/worker.js`；有更新时只同步 Worker 程序，Cloudflare 随后从你的仓库重新部署。**你的 Wrangler 配置和 Secret 不会被同步覆盖。** GitHub 定时任务可能延迟；公开仓库长时间没有活动时也可能停用定时任务。
 
 TeleWindy 的“后台运行服务”会显示当前 Worker 版本。若提示旧版，请打开部署时创建的 GitHub 仓库 → Actions → **Sync TeleWindy Worker** → **Run workflow**，手动触发同步。若新版本要求新增 Cloudflare 资源绑定，需按当次升级说明操作，自动同步程序文件不能代替资源迁移。

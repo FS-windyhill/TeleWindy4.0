@@ -14,7 +14,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
     <!-- LateX -->
-    <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+    <!-- ★ KaTeX 的脚本、样式和字体随同一官方版本更新；版本参数让旧页面缓存及时失效。 -->
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css?v=0.19.1">
 
     <!-- ★ 长期记忆弹窗统一背景模糊，更新版本参数避免 PWA 沿用旧样式。 -->
     <link rel="stylesheet" href="./style.css?v=20261127-contact-add-menu-1">
@@ -2682,9 +2683,18 @@
 
                         <!-- API 地址 -->
                         <div class="main-option api-input-card">
-                            <label class="api-label">API 地址，结尾可加v1/chat/completions</label>
-                            <input type="url" id="custom-api-url" class="setting-input" 
-                                placeholder="例如: https://api.openai.com/v1">
+                            <!-- ★ 接口格式随文字预设保存；地址只展示用户输入，请求时才按协议补全。 -->
+                            <label for="custom-api-type" class="api-label">接口类型</label>
+                            <select id="custom-api-type" class="setting-input">
+                                <option value="auto">自动识别</option>
+                                <option value="openai">OpenAI 兼容</option>
+                                <option value="gemini">Gemini 原生</option>
+                                <option value="claude">Claude 原生</option>
+                            </select>
+                            <label for="custom-api-url" class="api-label">API 地址</label>
+                            <input type="text" inputmode="url" autocapitalize="none" spellcheck="false" id="custom-api-url" class="setting-input"
+                                placeholder="例如 api.deepseek.com 或 https://example.com/v1">
+                            <p class="input-hint">可填写域名、基础地址或完整接口地址，调用时自动补全；自定义原生中转请选择接口类型。</p>
                         </div>
 
                         <!-- API 密钥 -->
@@ -2883,9 +2893,17 @@
 
                         <!-- 视觉 API 地址 -->
                         <div class="main-option api-input-card">
-                            <label class="api-label">视觉 API 地址</label>
-                            <input type="url" id="vision-api-url" class="setting-input" 
-                                placeholder="例如: https://api.siliconflow.cn/v1/chat/completions">
+                            <label for="vision-api-type" class="api-label">接口类型</label>
+                            <select id="vision-api-type" class="setting-input">
+                                <option value="auto">自动识别</option>
+                                <option value="openai">OpenAI 兼容</option>
+                                <option value="gemini">Gemini 原生</option>
+                                <option value="claude">Claude 原生</option>
+                            </select>
+                            <label for="vision-api-url" class="api-label">视觉 API 地址</label>
+                            <input type="text" inputmode="url" autocapitalize="none" spellcheck="false" id="vision-api-url" class="setting-input"
+                                placeholder="例如 api.siliconflow.cn 或完整接口地址">
+                            <p class="input-hint">视觉接口按所选格式自动补全，输入内容保持原样。</p>
                         </div>
 
                         <!-- 视觉 API Key -->
@@ -3549,24 +3567,25 @@
 
     <!-- 在这里，你的主脚本之前，引入这两个库 -->
     <script src="./vendor/marked.min.js"></script>
-    <script src="./vendor/purify.min.js"></script>
+    <script src="./vendor/purify.min.js?v=3.5.0"></script>
 
     <!-- 3. 引入 KaTeX 核心库 -->
-    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./vendor/katex/katex.min.js?v=0.19.1"></script>
     
 
     <!-- 项目脚本：先加载独立服务，再加载主业务入口 -->
-    <script src="./js/config.js?v=20261127-group-context-per-group-1"></script>
+    <script src="./js/model-api.js?v=20261129-runtime-cache-1"></script>
+    <script src="./js/config.js?v=20261129-runtime-cache-1"></script>
     <script src="./js/css-presets.js?v=20261101-header-default-2"></script>
     <script src="./js/custom-css.js?v=20261101-prefix-parser-1"></script>
     <!-- ★ 气泡身份要先于存储迁移、历史过滤和聊天页加载。 -->
     <script src="./js/chat-bubbles.js?v=20261127-group-interactions-1"></script>
-    <script src="./js/storage.js?v=20261126-group-chat-1"></script>
+    <script src="./js/storage.js?v=20261129-backup-security-1"></script>
     <!-- ★ 存储统计只在打开管理页时读取旧数据，不改变 IndexedDB 格式。 -->
     <script src="./js/storage-space.js?v=20261024-4"></script>
     <script src="./js/usage-stats.js?v=20261024-usage-cache-3"></script>
     <script src="./js/world-info.js"></script>
-    <script src="./js/cloud-sync.js"></script>
+    <script src="./js/cloud-sync.js?v=20261129-backup-security-1"></script>
     <script src="./js/history-visibility.js?v=20261023-bubble-id-1"></script>
     <script src="./js/offline-chat.js?v=20261029-offline-1"></script>
     <!-- ★ 电话独立管理临时会话与音频，不把电话模式写入角色持久化字段。 -->
@@ -3586,12 +3605,12 @@
     <script src="./js/agent-runtime.js"></script>
     <script src="./js/agent-todo-manager.js"></script>
     <script src="./js/agent-heart-note-manager.js"></script>
-    <script src="./js/pomodoro.js"></script>
+    <script src="./js/pomodoro.js?v=20261129-interfaces-1"></script>
     <!-- ★ 主动消息返回路径与后台设置拆页同步更新，避免 PWA 沿用旧脚本。 -->
-    <script src="./js/proactive-messages.js?v=20261119-schedule-current-1"></script>
+    <script src="./js/proactive-messages.js?v=20261129-interfaces-1"></script>
     <!-- ★ 切屏调用模式移入独立页面，更新版本参数避免 PWA 沿用旧保存逻辑。 -->
     <script src="./js/group-chat.js?v=20261127-group-interactions-1"></script>
-    <script src="./script.js?v=20261127-group-interactions-1"></script>
+    <script src="./script.js?v=20261129-runtime-cache-1"></script>
 <script>
     document.getElementById('usage-entry').addEventListener('click', () => UsageStats.open().catch(console.warn));
     document.getElementById('usage-entry').addEventListener('keydown', e => { if(e.key === 'Enter' || e.key === ' ') { e.preventDefault(); UsageStats.open().catch(console.warn); } });

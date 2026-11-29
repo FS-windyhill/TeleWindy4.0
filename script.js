@@ -271,7 +271,7 @@
 //   - saveSettings(): 保存 STATE.settings 用户设置
 //   - saveWorldInfo(): 保存 STATE.worldInfoBooks 世界书数据
 //   - exportAllForBackup(): 从 IndexedDB 导出完整备份数据，并对 GIST_TOKEN 做安全处理
-//   - importFromBackup(rawData): 导入手动备份或云同步备份，清库后写入新数据，并兼容 JSON 字符串格式
+//   - importFromBackup(rawData): 导入手动备份或云同步备份，在一笔事务内替换数据，并兼容 JSON 字符串格式
 //   - saveMoments(): 保存 STATE.moments 朋友圈列表
 //   - saveMomentsSettings(): 保存 STATE.momentsSettings 朋友圈设置
 //   - saveTodoPlans(): 保存 STATE.todoPlans TO DO 计划列表
@@ -768,34 +768,20 @@ const STATE = {
 // 4. API SERVICE (LLM通信)
 // =========================================
 const API = {
-    getProvider(url) {
-        if (url.includes('anthropic')) return 'claude';
-        // ★ 核心修复：如果是 Google 的域名，且 URL 里【不包含】 openai，才当做原生 gemini
-        if (url.includes('googleapis') && !url.includes('openai')) return 'gemini';
-        // 只要包含 openai (包括 Google 的兼容接口)，统统走 openai 标准逻辑！
-        return 'openai'; 
+    getProvider(url, apiType = 'auto') {
+        return ModelApi.detect(url, apiType);
     },
 
-    async fetchModels(url, key) {
-        let modelsUrl = url.replace(/\/chat\/completions$/, '/models');
-        let options = {
-            method: 'GET',
-            headers: {}
-        };
-
-        // 如果是原生 Gemini
-        if (url.includes('googleapis') && !url.includes('openai')) {
-            // 原生 Gemini 不支持 Bearer，必须把 Key 放在 URL 后面
-            // 把原 URL (例如 ../v1beta/models) 加上 key 参数
-            modelsUrl = url.includes('?') ? `${url}&key=${key}` : `${url}?key=${key}`;
-        } else {
-            // OpenAI, Claude 等标准格式，使用 Bearer
-            options.headers['Authorization'] = `Bearer ${key}`;
-        }
-
-        const res = await fetch(modelsUrl, options);
+    async fetchModels(url, key, apiType = 'auto') {
+        const endpoint = ModelApi.models(url, apiType);
+        const res = await fetch(endpoint.url, { method: 'GET', headers: ModelApi.headers(endpoint.type, key, endpoint) });
         if (!res.ok) throw new Error(`Status: ${res.status}`);
-        return await res.json();
+        const data = await res.json();
+        // ★ 列表弹窗继续接收统一 id；Gemini 返回 models/name，保存模型名时去掉资源前缀。
+        return endpoint.type === 'gemini'
+            ? { data: (data.models || []).filter(item => !item.supportedGenerationMethods || item.supportedGenerationMethods.includes('generateContent'))
+                .map(item => ({ id: String(item.name || '').replace(/^models\//, '') })).filter(item => item.id) }
+            : data;
     },
 
     // 在 API 类内部添加一个估算 Token 的辅助函数
@@ -811,6 +797,12 @@ const API = {
     },
 
     // ★★★★★ Prompt 缓存命中日志 START ★★★★★
+    // ★ 第三方接口有时用字符串返回计数；只接收非负安全整数，缺失或无效时沿用原有估算逻辑。
+    tokenCount(value) {
+        if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+        return Number.isSafeInteger(value) && value >= 0 ? value : null;
+    },
+
     extractPromptCacheUsage(usage, promptTokens = 0) {
         // OpenAI 兼容接口没有统一缓存字段名：
         // DeepSeek 用 prompt_cache_hit_tokens / prompt_cache_miss_tokens；
@@ -825,19 +817,14 @@ const API = {
             };
         }
 
-        const toValidNumber = (value) => {
-            const number = Number(value);
-            return Number.isFinite(number) && number >= 0 ? number : null;
-        };
-
         const promptDetails = usage.prompt_tokens_details || usage.input_tokens_details || {};
-        const hitTokens = toValidNumber(usage.prompt_cache_hit_tokens)
-            ?? toValidNumber(promptDetails.cached_tokens)
-            ?? toValidNumber(usage.cache_read_input_tokens)
-            ?? toValidNumber(usage.cache_read_tokens);
-        let missTokens = toValidNumber(usage.prompt_cache_miss_tokens)
-            ?? toValidNumber(usage.cache_creation_input_tokens)
-            ?? toValidNumber(usage.cache_creation_tokens);
+        const hitTokens = this.tokenCount(usage.prompt_cache_hit_tokens)
+            ?? this.tokenCount(promptDetails.cached_tokens)
+            ?? this.tokenCount(usage.cache_read_input_tokens)
+            ?? this.tokenCount(usage.cache_read_tokens);
+        let missTokens = this.tokenCount(usage.prompt_cache_miss_tokens)
+            ?? this.tokenCount(usage.cache_creation_input_tokens)
+            ?? this.tokenCount(usage.cache_creation_tokens);
 
         // OpenAI 只给 cached_tokens 时，用 prompt_tokens 反推未命中部分，方便日志直接看命中率。
         if (missTokens === null && hitTokens !== null && promptTokens > 0) {
@@ -873,42 +860,19 @@ const API = {
     // ============================================
     // ★ 新增：测试连接专用函数
     // 新增：测试连接函数
-    async testConnection(url, key, model) {
-        const provider = this.getProvider(url);
-        let fetchUrl = url;
-        let options = {
+    async testConnection(url, key, model, apiType = 'auto') {
+        const endpoint = ModelApi.resolve(url, apiType, model);
+        const provider = endpoint.type;
+        let fetchUrl = endpoint.url;
+        // ★ 连接测试也使用正式请求的协议与鉴权，不要求先保存设置。
+        const options = {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
+            headers: ModelApi.headers(provider, key, endpoint),
+            body: JSON.stringify(ModelApi.body({ model, messages: [{ role: 'user', content: 'Ping' }], max_tokens: 1 }, provider))
         };
-        // 构造一个极简的消息体，只为了测试通断
-        const testMessage = "Ping"; 
-
-        if (provider === 'claude') {
-            options.headers['x-api-key'] = key;
-            options.headers['anthropic-version'] = '2023-06-01';
-            options.body = JSON.stringify({
-                model: model,
-                messages: [{ role: "user", content: testMessage }],
-                max_tokens: 1 // 省流
-            });
-        } else if (provider === 'gemini') {
-            fetchUrl = url.endsWith(':generateContent') ? url : `${url}/${model}:generateContent?key=${key}`;
-            options.body = JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: testMessage }] }],
-                generationConfig: { maxOutputTokens: 1 }
-            });
-        } else {
-            // OpenAI / DeepSeek / SiliconFlow 等
-            options.headers['Authorization'] = `Bearer ${key}`;
-            options.body = JSON.stringify({
-                model: model,
-                messages: [{ role: "user", content: testMessage }],
-                max_tokens: 1 // 省流
-            });
-        }
 
         try {
-            const response = await UsageStats.fetch(fetchUrl, options, { API_URL: url, MODEL: model }, '连接测试');
+            const response = await UsageStats.fetch(fetchUrl, options, { API_URL: endpoint.url, MODEL: model }, '连接测试');
             
             if (!response.ok) {
                 // 尝试读取错误信息
@@ -1081,7 +1045,8 @@ const API = {
             }
 
             const asyncLogPayload = {
-                api_url: settings.API_URL,
+                api_url: ModelApi.resolve(settings.API_URL, settings.API_TYPE, settings.MODEL).url,
+                api_type: settings.API_TYPE || 'auto',
                 auth_mode: settings.ASYNC_BACKEND_KEY_MODE || 'client_key',
                 model: settings.MODEL,
                 messages,
@@ -1133,7 +1098,8 @@ const API = {
             status: job.status,
             ttlSeconds: job.ttlSeconds
         });
-        UsageStats.jobStart(job, settings);
+        UsageStats.jobStart(job, { ...settings, API_URL: settings.API_URL
+            ? ModelApi.resolve(settings.API_URL, settings.API_TYPE, settings.MODEL).url : '' });
         // ★ 创建请求可能在用户停止后才返回 ID。只清理这个 job，不能再登记为待接收。
         const wait = settings.ONLINE_CHAT_WAIT;
         // ★ 群聊复用 Worker 请求与取消能力，回复由群聊自己逐条接收。
@@ -1162,9 +1128,9 @@ const API = {
                 this.updateAsyncBackendLogWithVision(result, settings);
 
                 const usage = result.usage || null;
-                const promptTokens = usage?.prompt_tokens ?? usage?.input_tokens ?? 0;
-                const completionTokens = usage?.completion_tokens ?? usage?.output_tokens ?? 0;
-                const totalTokens = usage?.total_tokens ?? (promptTokens + completionTokens);
+                const promptTokens = this.tokenCount(usage?.prompt_tokens ?? usage?.input_tokens) ?? 0;
+                const completionTokens = this.tokenCount(usage?.completion_tokens ?? usage?.output_tokens) ?? 0;
+                const totalTokens = this.tokenCount(usage?.total_tokens) ?? (promptTokens + completionTokens);
                 const promptCacheUsage = this.extractPromptCacheUsage(usage, promptTokens);
 
                 if (promptTokens || completionTokens || totalTokens) {
@@ -1285,7 +1251,8 @@ const API = {
             // Worker 用完即丢，不会把原图或视觉 Key 写进 KV。
             visionPayload = {
                 image: visionSettings.image,
-                url: visionSettings.url || '',
+                url: ModelApi.resolve(visionSettings.url, visionSettings.apiType, visionSettings.model).url,
+                api_type: visionSettings.apiType || 'auto',
                 auth_mode: visionSettings.auth_mode || settings.ASYNC_BACKEND_KEY_MODE || 'client_key',
                 key: visionSettings.auth_mode === 'server_secret' ? '' : (visionSettings.key || ''),
                 model: visionSettings.model || '',
@@ -1314,7 +1281,8 @@ const API = {
             // ★ 后台 Key 模式：
             // client_key 会跟随当前前端 API 预设，把模型 Key 临时交给私人 Worker 使用；
             // server_secret 则只把 API URL 当作匹配线索，模型 Key 由 Worker secret 提供。
-            api_url: settings.API_URL,
+            api_url: ModelApi.resolve(settings.API_URL, settings.API_TYPE, settings.MODEL).url,
+            api_type: settings.API_TYPE || 'auto',
             auth_mode: settings.ASYNC_BACKEND_KEY_MODE || 'client_key',
             api_key: settings.ASYNC_BACKEND_KEY_MODE === 'server_secret' ? '' : settings.API_KEY,
             model: settings.MODEL,
@@ -1995,21 +1963,21 @@ const API = {
         }
 
         const { API_URL, API_KEY, MODEL } = settings;
+        const endpoint = ModelApi.resolve(API_URL, settings.API_TYPE, MODEL);
         
         const MAX_TOKENS = settings.MAX_TOKENS || 32700;
         const TEMPERATURE = settings.TEMPERATURE !== undefined ? settings.TEMPERATURE : 1.1;
 
-        const provider = this.getProvider(API_URL);
+        const provider = endpoint.type;
         
-        let fetchUrl = API_URL;
+        let fetchUrl = endpoint.url;
         let options = {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
+            headers: ModelApi.headers(provider, API_KEY, endpoint)
         };
 
         // ★ 电话挂断和聊天停止等待共用直连请求的取消信号。
         if (settings.REQUEST_SIGNAL) options.signal = settings.REQUEST_SIGNAL;
-        const sysPrompts = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');
         const requestedMessageIndex = Number.isInteger(settings.MULTIMODAL_MESSAGE_INDEX)
             ? settings.MULTIMODAL_MESSAGE_INDEX
             : -1;
@@ -2022,81 +1990,17 @@ const API = {
 
         // ★ 同一份内部消息在最后一刻才转成服务商格式；历史图片不会进入这里，只有本轮图片会被附加。
         const buildProviderRequestBody = (sourceMessages, includeImage) => {
-            const lastUserText = sourceMessages.filter(m => m.role === 'user').pop()?.content || '';
-            const targetText = targetMessageIndex >= 0
-                ? String(sourceMessages[targetMessageIndex]?.content || '')
-                : String(lastUserText || '');
-
-            if (provider === 'claude') {
-                const content = includeImage && multimodalImage
-                    ? [
-                        { type: 'text', text: targetText || '请查看这张图片。' },
-                        {
-                            type: 'image',
-                            source: {
-                                type: 'base64',
-                                media_type: multimodalImage.mimeType,
-                                data: multimodalImage.data
-                            }
-                        }
-                    ]
-                    : String(lastUserText || '');
-                return {
-                    model: MODEL,
-                    system: sysPrompts,
-                    messages: [{ role: 'user', content }],
-                    max_tokens: MAX_TOKENS,
-                    temperature: TEMPERATURE
-                };
-            }
-
-            if (provider === 'gemini') {
-                const parts = [{ text: includeImage ? (targetText || '请查看这张图片。') : String(lastUserText || '') }];
-                if (includeImage && multimodalImage) {
-                    parts.push({
-                        inlineData: {
-                            mimeType: multimodalImage.mimeType,
-                            data: multimodalImage.data
-                        }
-                    });
-                }
-                return {
-                    contents: [{ role: 'user', parts }],
-                    systemInstruction: { parts: [{ text: sysPrompts }] },
-                    generationConfig: {
-                        temperature: TEMPERATURE,
-                        maxOutputTokens: MAX_TOKENS
-                    }
-                };
-            }
-
-            // OpenAI Standard，包括 SiliconFlow、DeepSeek、Gemini OpenAI 兼容接口等。
-            const openAiMessages = sourceMessages.map((message, index) => {
+            const wireMessages = sourceMessages.map((message, index) => {
                 if (!includeImage || !multimodalImage || index !== targetMessageIndex) return { ...message };
-                return {
-                    ...message,
-                    content: [
-                        { type: 'text', text: String(message.content || '') || '请查看这张图片。' },
-                        { type: 'image_url', image_url: { url: settings.MULTIMODAL_IMAGE } }
-                    ]
-                };
+                return { ...message, content: [
+                    { type: 'text', text: String(message.content || '') || '请查看这张图片。' },
+                    { type: 'image_url', image_url: { url: settings.MULTIMODAL_IMAGE } }
+                ] };
             });
-            return {
-                model: MODEL,
-                messages: openAiMessages,
-                temperature: TEMPERATURE,
-                max_tokens: MAX_TOKENS
-            };
+            // ★ 原生接口保留完整对话轮次；文字与多模态仅在最后一步转换协议。
+            return ModelApi.body({ model: MODEL, messages: wireMessages,
+                temperature: TEMPERATURE, max_tokens: MAX_TOKENS }, provider);
         };
-
-        if (provider === 'claude') {
-            options.headers['x-api-key'] = API_KEY;
-            options.headers['anthropic-version'] = '2023-06-01';
-        } else if (provider === 'gemini') {
-            fetchUrl = API_URL.endsWith(':generateContent') ? API_URL : `${API_URL}/${MODEL}:generateContent?key=${API_KEY}`;
-        } else {
-            options.headers['Authorization'] = `Bearer ${API_KEY}`;
-        }
 
         let requestBody = buildProviderRequestBody(messages, targetMessageIndex >= 0);
         let requestBodyExtra = {};
@@ -2211,7 +2115,9 @@ const API = {
             console.error("【API日志记录失败】", error);
         }
 
-        let response = await UsageStats.fetch(fetchUrl, options, settings);
+        // ★ 用量账本记录实际请求地址；裸域名仍保存在设置中，不能被统计成“未知站点”。
+        const usageSettings = { ...settings, API_URL: endpoint.url };
+        let response = await UsageStats.fetch(fetchUrl, options, usageSettings);
 
         if (!response.ok) {
             let finalErrorText = await response.text();
@@ -2230,7 +2136,7 @@ const API = {
                 requestBody.stream = false;
                 options.body = JSON.stringify(requestBody);
 
-                response = await UsageStats.fetch(fetchUrl, options, settings);
+                response = await UsageStats.fetch(fetchUrl, options, usageSettings);
                 if (!response.ok) finalErrorText = await response.text();
                 if (response.ok) this.notifyMultimodalFallback(`direct_${Date.now()}`);
             }
@@ -2262,24 +2168,24 @@ const API = {
 
             // OpenAI / DeepSeek / SiliconFlow 等兼容格式
             if (data.usage) {
-                promptTokens = data.usage.prompt_tokens ?? data.usage.input_tokens ?? 0;
-                completionTokens = data.usage.completion_tokens ?? data.usage.output_tokens ?? 0;
-                totalTokens = data.usage.total_tokens ?? (promptTokens + completionTokens);
+                promptTokens = this.tokenCount(data.usage.prompt_tokens ?? data.usage.input_tokens) ?? 0;
+                completionTokens = this.tokenCount(data.usage.completion_tokens ?? data.usage.output_tokens) ?? 0;
+                totalTokens = this.tokenCount(data.usage.total_tokens) ?? (promptTokens + completionTokens);
                 promptCacheUsage = this.extractPromptCacheUsage(data.usage, promptTokens);
             }
 
             // Claude 格式兜底：usage.input_tokens / usage.output_tokens
             if (provider === 'claude' && data.usage) {
-                promptTokens = data.usage.input_tokens ?? promptTokens;
-                completionTokens = data.usage.output_tokens ?? completionTokens;
+                promptTokens = this.tokenCount(data.usage.input_tokens) ?? promptTokens;
+                completionTokens = this.tokenCount(data.usage.output_tokens) ?? completionTokens;
                 totalTokens = promptTokens + completionTokens;
             }
 
             // Gemini 格式兜底：usageMetadata
             if (provider === 'gemini' && data.usageMetadata) {
-                promptTokens = data.usageMetadata.promptTokenCount ?? promptTokens;
-                completionTokens = data.usageMetadata.candidatesTokenCount ?? completionTokens;
-                totalTokens = data.usageMetadata.totalTokenCount ?? (promptTokens + completionTokens);
+                promptTokens = this.tokenCount(data.usageMetadata.promptTokenCount) ?? promptTokens;
+                completionTokens = this.tokenCount(data.usageMetadata.candidatesTokenCount) ?? completionTokens;
+                totalTokens = this.tokenCount(data.usageMetadata.totalTokenCount) ?? (promptTokens + completionTokens);
             }
 
             const updateLogTarget = isAgentContextLog
@@ -2357,49 +2263,20 @@ const API = {
     // ★★★ 新增：视觉分析专用函数 ★★★
     // 这是一个独立的请求，不使用 chat 函数的配置，而是使用视觉专属配置
     async analyzeImage(base64Image, visionSettings) {
-        const { url, key, model, prompt } = visionSettings;
-        
-        console.log("正在请求视觉模型...", model);
-
-        // 构建 OpenAI 兼容格式的 Vision Payload
-        const payload = {
-            model: model,
-            messages: [
-                {
-                    role: "user",
-                    content: [
-                        { type: "text", text: prompt },
-                        { type: "image_url", image_url: { url: base64Image } }
-                    ]
-                }
-            ],
-            max_tokens: 8190
-        };
-
-        try {
-            const response = await UsageStats.fetch(url, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${key}`
-                },
-                signal: visionSettings.signal,
-                body: JSON.stringify(payload)
-            }, { API_URL: url, MODEL: model }, '识图');
-
-            if (!response.ok) {
-                throw new Error(`Vision API Error: ${response.status} ${await response.text()}`);
-            }
-
-            const data = await response.json();
-            const description = data.choices[0].message.content;
-            console.log("视觉描述结果:", description);
-            return description;
-
-        } catch (error) {
-            console.error("识图失败:", error);
-            throw error; // 抛出错误让 handleSend 捕获
-        }
+        const { url, key, model, prompt, apiType } = visionSettings;
+        const endpoint = ModelApi.resolve(url, apiType, model);
+        // ★ 独立识图按选定协议转换图片结构，与 Worker 使用同一套适配，配置原文保持不变。
+        const payload = ModelApi.body({ model, messages: [{ role: 'user', content: [
+            { type: 'text', text: prompt || '描述这张图片' },
+            { type: 'image_url', image_url: { url: base64Image } }
+        ] }], max_tokens: 8190 }, endpoint.type);
+        const response = await UsageStats.fetch(endpoint.url, {
+            method: 'POST', headers: ModelApi.headers(endpoint.type, key, endpoint),
+            signal: visionSettings.signal, body: JSON.stringify(payload)
+        }, { API_URL: endpoint.url, MODEL: model }, '识图');
+        if (!response.ok) throw new Error(`Vision API Error: ${response.status} ${await response.text()}`);
+        const data = ModelApi.response(await response.json(), endpoint.type);
+        return String(data.choices?.[0]?.message?.content || '').trim();
     },
 
 
@@ -3823,9 +3700,10 @@ const UI = {
 
         wrapper.classList.add(sender);
 
-        // 1. 设置文本
-        // 1. 设置文本 (★★★ 新增：判断是否为思考过程 ★★★)
-        if (isThought) {
+        // ★ 失败提示可能带有接口返回的整段 HTML，按原文展示；正常消息和思考内容已通过 Markdown 清洗。
+        if (isTransient) {
+            bubble.textContent = text;
+        } else if (isThought) {
             bubble.innerHTML = `
                 <details class="thought-process">
                     <summary></summary>
@@ -8042,6 +7920,7 @@ const App = {
     buildAgentTodoManagerRequestSettings() {
         const settings = {
             API_URL: STATE.settings.API_URL,
+            API_TYPE: STATE.settings.API_TYPE || 'auto',
             API_KEY: STATE.settings.API_KEY,
             MODEL: STATE.settings.MODEL,
             ASYNC_BACKEND_ENABLED: false,
@@ -8057,6 +7936,7 @@ const App = {
             if (preset) {
                 console.log(`[Agent] TODO 管理使用预设: ${preset.name}`);
                 settings.API_URL = preset.url;
+                settings.API_TYPE = preset.apiType || 'auto';
                 settings.API_KEY = preset.key;
                 settings.MODEL = preset.model;
                 settings.CUSTOM_REQUEST_BODY_JSON = preset.extra_body_json || '';
@@ -8478,7 +8358,8 @@ const App = {
                 contact_name: contact?.name || '',
                 todo_snapshot: AgentTodoManager.buildTodoSnapshot(new Date()),
                 dynamic_context_insert_mode: requestSettings.DYNAMIC_CONTEXT_INSERT_MODE || 'auto',
-                api_url: agentSettings.API_URL,
+                api_url: ModelApi.resolve(agentSettings.API_URL, agentSettings.API_TYPE, agentSettings.MODEL).url,
+                api_type: agentSettings.API_TYPE || 'auto',
                 auth_mode: authMode,
                 api_key: authMode === 'server_secret' ? '' : agentSettings.API_KEY,
                 model: agentSettings.MODEL,
@@ -10016,6 +9897,7 @@ const App = {
     buildMemoryRequestSettings(contact) {
         const settings = {
             API_URL: STATE.settings.API_URL,
+            API_TYPE: STATE.settings.API_TYPE || 'auto',
             API_KEY: STATE.settings.API_KEY,
             MODEL: STATE.settings.MODEL,
             ASYNC_BACKEND_ENABLED: false,
@@ -10033,6 +9915,7 @@ const App = {
             if (preset) {
                 console.log(`[角色记忆] 使用预设: ${preset.name}`);
                 settings.API_URL = preset.url;
+                settings.API_TYPE = preset.apiType || 'auto';
                 settings.API_KEY = preset.key;
                 settings.MODEL = preset.model;
                 settings.CUSTOM_REQUEST_BODY_JSON = preset.extra_body_json || '';
@@ -10439,6 +10322,7 @@ const App = {
     buildScheduleRequestSettings(contact) {
         const settings = {
             API_URL: STATE.settings.API_URL,
+            API_TYPE: STATE.settings.API_TYPE || 'auto',
             API_KEY: STATE.settings.API_KEY,
             MODEL: STATE.settings.MODEL,
             ASYNC_BACKEND_ENABLED: false,
@@ -10456,6 +10340,7 @@ const App = {
             if (preset) {
                 console.log(`[角色日程] 使用预设: ${preset.name}`);
                 settings.API_URL = preset.url;
+                settings.API_TYPE = preset.apiType || 'auto';
                 settings.API_KEY = preset.key;
                 settings.MODEL = preset.model;
                 settings.CUSTOM_REQUEST_BODY_JSON = preset.extra_body_json || '';
@@ -10902,6 +10787,7 @@ const App = {
                     ? Math.min(Math.max(ttlHours, 0.25), 24)
                     : CONFIG.DEFAULT.ASYNC_BACKEND_TTL_HOURS,
                 API_URL: apiUrl,
+                API_TYPE: STATE.settings.API_TYPE || 'auto',
                 API_KEY: apiKey,
                 MODEL: model
             });
@@ -11271,6 +11157,7 @@ const App = {
     buildChatVisionSettings(signal) {
         return {
             url: STATE.settings.VISION_URL,
+            apiType: STATE.settings.VISION_API_TYPE || 'auto',
             key: STATE.settings.VISION_KEY || STATE.settings.API_KEY,
             model: STATE.settings.VISION_MODEL || 'Qwen/Qwen3-VL-30B-A3B-Instruct',
             prompt: STATE.settings.VISION_PROMPT || '描述这张图片',
@@ -11282,6 +11169,7 @@ const App = {
         // 1.1 先载入全局默认设置
         const requestSettings = {
             API_URL: STATE.settings.API_URL,
+            API_TYPE: STATE.settings.API_TYPE || 'auto',
             API_KEY: STATE.settings.API_KEY,
             MODEL: STATE.settings.MODEL,
             ASYNC_BACKEND_ENABLED: STATE.settings.ASYNC_BACKEND_ENABLED !== false,
@@ -11314,6 +11202,7 @@ const App = {
                 console.log(`[System] 使用角色专属预设: ${targetPreset.name}`);
 
                 requestSettings.API_URL = targetPreset.url;
+                requestSettings.API_TYPE = targetPreset.apiType || 'auto';
                 requestSettings.API_KEY = targetPreset.key;
                 requestSettings.MODEL = targetPreset.model;
 
@@ -12982,6 +12871,7 @@ const App = {
         const s = STATE.settings;
 
         UI.els.settingUrl.value = s.API_URL || '';
+        document.getElementById('custom-api-type').value = s.API_TYPE || 'auto';
         UI.els.settingKey.value = s.API_KEY || '';
         if (UI.els.settingAsyncBackendUrl) UI.els.settingAsyncBackendUrl.value = s.ASYNC_BACKEND_URL || '';
         if (UI.els.settingAsyncBackendToken) UI.els.settingAsyncBackendToken.value = s.ASYNC_BACKEND_TOKEN || '';
@@ -13073,6 +12963,7 @@ const App = {
         // 回填视觉 API 设置
         if (UI.els.settingVisionUrl) {
             UI.els.settingVisionUrl.value = s.VISION_URL || '';
+            document.getElementById('vision-api-type').value = s.VISION_API_TYPE || 'auto';
         }
 
         if (UI.els.settingVisionKey) {
@@ -13448,6 +13339,7 @@ const App = {
         const preset = {
             name: name,
             url: UI.els.settingUrl.value.trim(),
+            apiType: ModelApi.normalizeType(document.getElementById('custom-api-type')?.value),
             key: UI.els.settingKey.value.trim(),
             model: UI.els.settingModel.value,
 
@@ -13515,6 +13407,7 @@ const App = {
 
         if (preset) {
             UI.els.settingUrl.value = preset.url;
+            document.getElementById('custom-api-type').value = preset.apiType || 'auto';
             UI.els.settingKey.value = preset.key;
             UI.els.settingModel.innerHTML = '';
             const option = document.createElement('option');
@@ -13676,16 +13569,9 @@ const App = {
     // ==================== System Prompt 预设结束 ================================
 
     async saveSettingsFromUI() {
-        let rawUrl = UI.els.settingUrl.value.trim().replace(/\/+$/, '');
-        if (rawUrl && !rawUrl.includes('anthropic') && !rawUrl.includes('googleapis')) {
-            if (rawUrl.endsWith('/chat/completion')) rawUrl += 's'; 
-            else if (!rawUrl.includes('/chat/completions')) {
-                rawUrl += rawUrl.endsWith('/v1') ? '/chat/completions' : '/v1/chat/completions';
-            }
-        }
-        
         const s = STATE.settings;
-        s.API_URL = rawUrl;
+        s.API_URL = UI.els.settingUrl.value.trim();
+        s.API_TYPE = ModelApi.normalizeType(document.getElementById('custom-api-type')?.value);
         s.API_KEY = UI.els.settingKey.value.trim();
         if (UI.els.settingAsyncBackendUrl) {
             s.ASYNC_BACKEND_URL = UI.els.settingAsyncBackendUrl.value.trim().replace(/\/+$/, '');
@@ -13815,6 +13701,7 @@ const App = {
 
         // 保存视觉设置
         if (UI.els.settingVisionUrl) s.VISION_URL = UI.els.settingVisionUrl.value.trim();
+        s.VISION_API_TYPE = ModelApi.normalizeType(document.getElementById('vision-api-type')?.value);
         if (UI.els.settingVisionKey) s.VISION_KEY = UI.els.settingVisionKey.value.trim();
         if (UI.els.settingVisionModel) s.VISION_MODEL = UI.els.settingVisionModel.value.trim();
         if (UI.els.settingVisionPrompt) s.VISION_PROMPT = UI.els.settingVisionPrompt.value.trim();
@@ -15257,6 +15144,7 @@ const App = {
         const globalMaxTokens = Number(STATE.settings.MAX_TOKENS);
         let config = {
             API_URL: STATE.settings.API_URL,
+            API_TYPE: STATE.settings.API_TYPE || 'auto',
             API_KEY: STATE.settings.API_KEY,
             MODEL: STATE.settings.MODEL,
             // ★ 朋友圈没有单独的输出上限：未选预设时跟随全局设置，选中预设后完整采用预设值。
@@ -15268,6 +15156,7 @@ const App = {
             const preset = STATE.settings.API_PRESETS?.[presetIndex];
             if (preset) {
                 config.API_URL = preset.url;
+                config.API_TYPE = preset.apiType || 'auto';
                 config.API_KEY = preset.key;
                 config.MODEL = preset.model;
                 const presetMaxTokens = Number(preset.max_tokens);
@@ -16820,19 +16709,19 @@ const App = {
 
                 logContent.innerText = window.LAST_API_LOG.content;
 
-                // ★ 日志底部信息分栏：Token/缓存放左边，历史窗口放右边，减少竖向占用。
+                // ★ 旧日志和恢复的备份可能含有未经校验的字段，显示时与上方调试信息统一转义。
                 logToken.innerHTML = `
                     <div class="log-token-grid">
                         <div class="log-token-column">
                             <div>来源：${apiSource}（${tokenSource} Token）</div>
-                            <div>输入 Token：${promptTokens}</div>
-                            <div>输出 Token：${completionTokens}</div>
-                            <div>总 Token：${totalTokens}</div>
-                            <div>缓存命中：${promptCacheText}</div>
+                            <div>输入 Token：${escapeLogValue(promptTokens)}</div>
+                            <div>输出 Token：${escapeLogValue(completionTokens)}</div>
+                            <div>总 Token：${escapeLogValue(totalTokens)}</div>
+                            <div>缓存命中：${escapeLogValue(promptCacheText)}</div>
                         </div>
                         <div class="log-token-column">
-                            <div>历史窗口：${historyWindowStrategy}</div>
-                            <div>窗口起点：${historyWindowStart}</div>
+                            <div>历史窗口：${escapeLogValue(historyWindowStrategy)}</div>
+                            <div>窗口起点：${escapeLogValue(historyWindowStart)}</div>
                             <div>发送历史：${historyWindowCount} 条</div>
                         </div>
                     </div>
@@ -18663,7 +18552,7 @@ const App = {
 
         try {
             // 4. 调用 API 测试
-            await API.testConnection(url, key, model);
+            await API.testConnection(url, key, model, document.getElementById('custom-api-type')?.value);
 
             // 5. 成功
             statusEl.textContent = '已连接！';
@@ -18789,7 +18678,7 @@ const App = {
         btn.textContent = '获取中...';
         btn.disabled = true;
         try {
-            const data = await API.fetchModels(url, key);
+            const data = await API.fetchModels(url, key, document.getElementById('custom-api-type')?.value);
             if (data.data && Array.isArray(data.data)) {
                 const models = data.data.map(model => model?.id).filter(Boolean);
                 this.openModelPicker(models, UI.els.settingModel, '选择文字模型');
@@ -18836,7 +18725,7 @@ const App = {
 
         try {
             // 4. ★直接复用你现有的 API.testConnection★
-            await API.testConnection(url, key, model);
+            await API.testConnection(url, key, model, document.getElementById('vision-api-type')?.value);
 
             statusEl.textContent = '视觉 API 连接成功！';
             statusEl.className = 'api-status-text status-success';
@@ -18867,7 +18756,7 @@ const App = {
 
         try {
             // 2. 调用同一个 API 函数
-            const data = await API.fetchModels(url, key);
+            const data = await API.fetchModels(url, key, document.getElementById('vision-api-type')?.value);
             
             // 3. 文字和视觉模型共用选择弹窗，最终写回各自的模型输入框。
             if (data.data && Array.isArray(data.data)) {
@@ -18913,6 +18802,7 @@ const App = {
         // 1. 获取输入框的值
         const currentConfig = {
             url: UI.els.settingVisionUrl.value.trim(),
+            apiType: ModelApi.normalizeType(document.getElementById('vision-api-type')?.value),
             key: UI.els.settingVisionKey.value.trim(),
             model: UI.els.settingVisionModel.value.trim(),
             prompt: UI.els.settingVisionPrompt.value.trim() // 把提示词也存进去
@@ -18962,6 +18852,7 @@ const App = {
         const preset = STATE.settings.VISION_PRESETS[index];
         if (preset) {
             UI.els.settingVisionUrl.value = preset.url || '';
+            document.getElementById('vision-api-type').value = preset.apiType || 'auto';
             UI.els.settingVisionKey.value = preset.key || '';
             UI.els.settingVisionModel.value = preset.model || '';
             UI.els.settingVisionPrompt.value = preset.prompt || ''; // 加载提示词
@@ -19541,12 +19432,6 @@ window.exportData = async () => {
         // 1. 一定要 await，等 IndexedDB 数据读完
         const rawData = await Storage.exportAllForBackup();
 
-        console.log("导出的 rawData:", rawData);
-        console.log(
-            "导出的 keys:",
-            rawData && typeof rawData === "object" ? Object.keys(rawData) : null
-        );
-
         // 2. 防止导出空备份
         if (!rawData || typeof rawData !== "object") {
             throw new Error("导出失败：导出的数据不是有效对象");
@@ -19632,25 +19517,9 @@ window.importData = (input) => {
 
     reader.onload = async (e) => {
         try {
-            console.group('🧪 手动导入调试：window.importData');
-
+            // ★ 备份可能包含聊天和密钥，不把文件片段或解密数据送进控制台。
             const jsonStr = e.target.result;
-
-            console.log('文件名:', file.name);
-            console.log('文件大小:', file.size);
-            console.log('文件字符数:', jsonStr.length);
-            console.log('原始文本前 300 字:', jsonStr.slice(0, 300));
-
             const json = JSON.parse(jsonStr);
-
-            console.log('JSON 顶层 keys:', Object.keys(json));
-            console.log('是否云同步外壳:', json?.app === 'TeleWindy' && !!json?.data);
-            console.log(
-                'json.data keys:',
-                json?.data && typeof json.data === 'object'
-                    ? Object.keys(json.data)
-                    : null
-            );
 
             // 这里按备份文件体积判断是否提醒；IndexedDB 没有 localStorage 的 5MB 硬限制。
             // jsonStr.length * 2 只是 JS 字符串内存粗估，留给调试大文件导入时参考。
@@ -19672,21 +19541,11 @@ window.importData = (input) => {
             // 关键：必须 await，等 IndexedDB 真写完再刷新
             await Storage.importFromBackup(json);
 
-            console.log('✅ Storage.importFromBackup 调用完成');
-
-            const after = await DB.exportAll();
-            console.log('📦 导入后 IndexedDB keys:', Object.keys(after));
-            console.log('📦 导入后 IndexedDB 全量:', after);
-
-            console.groupEnd();
-
             alert('✅ 恢复成功！页面将刷新');
             input.value = '';
             location.reload();
 
         } catch (err) {
-            console.error('❌ 手动导入失败:', err);
-            console.groupEnd();
 
             if (err.name === 'QuotaExceededError' || err.message.toLowerCase().includes('quota')) {
                 alert(

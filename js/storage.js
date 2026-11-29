@@ -109,6 +109,28 @@ const DB = {
         });
     },
 
+    // ★ 恢复使用同一笔事务清库和回填；只有提交完成才刷新，配额不足或写入失败会整笔回滚。
+    async replaceAll(entries) {
+        const db = await this.open();
+        try {
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(this.storeName, 'readwrite');
+                tx.oncomplete = () => resolve();
+                tx.onabort = () => reject(tx.error || new Error('恢复事务已取消'));
+                const store = tx.objectStore(this.storeName);
+                try {
+                    store.clear();
+                    for (const [key, value] of entries) store.put(value, key);
+                } catch (error) {
+                    tx.abort();
+                    reject(error);
+                }
+            });
+        } finally {
+            db.close();
+        }
+    },
+
     // 导出所有数据用于备份 (修复版：使用游标一次性读取)
     async exportAll() {
         const db = await this.open();
@@ -472,119 +494,58 @@ const Storage = {
         return exportData;
     },
 
-    // 导入备份逻辑
-    // 导入备份逻辑
+    // ★ 先在内存中解析所有记录，兼容手动导出和旧云备份外壳；遇到错误时不触碰当前数据库。
     async importFromBackup(rawData) {
-
-        
-        // 0. 兼容两种格式：
-        // A. 手动导出格式：{ 真正的数据 }
-        // B. 云同步格式：{ backup_at, app, data: { 真正的数据 } }
-        let data = rawData;
-
-
-        console.group('🧪 Storage.importFromBackup 调试');
-        console.log('收到 rawData:', rawData);
-        console.log('rawData 顶层 keys:', rawData && typeof rawData === 'object' ? Object.keys(rawData) : null);
-        console.log('是否云同步外壳:', rawData?.app === 'TeleWindy' && !!rawData?.data);
-        console.log('rawData.data keys:', rawData?.data && typeof rawData.data === 'object' ? Object.keys(rawData.data) : null);
-
-
-
-        if (
-            data &&
-            typeof data === 'object' &&
-            data.app === 'TeleWindy' &&
-            data.data &&
-            typeof data.data === 'object'
-        ) {
-            console.log('检测到云同步备份外壳，自动提取 data 字段');
-            data = data.data;
-        }
-
-
-        console.log('剥壳后的 data keys:', data && typeof data === 'object' ? Object.keys(data) : null);
-        console.log('剥壳后的 data:', data);
-
-
-        // 0.5 重要防护：确认数据不是空的，确认完再清库
-        if (!data || typeof data !== 'object') {
+        const data = rawData?.app === 'TeleWindy' ? rawData.data : rawData;
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
             throw new Error('导入失败：备份格式不正确');
         }
 
-        const keys = Object.keys(data);
-
-        if (keys.length === 0) {
-            throw new Error('导入失败：备份内容为空，已取消导入');
+        const listKeys = new Set([CONFIG.STORAGE_KEY, CONFIG.GROUP_CHAT_KEY, CONFIG.WORLD_INFO_KEY,
+            CONFIG.MOMENTS_KEY, CONFIG.TODO_PLANS_KEY, CONFIG.COUNTDOWN_DAYS_KEY, CONFIG.CHARACTER_SCHEDULES_KEY,
+            CONFIG.CHARACTER_MEMORIES_KEY, CONFIG.CHARACTER_HEART_NOTES_KEY, CONFIG.XI_SHI_KEY]);
+        const objectKeys = new Set([CONFIG.SETTINGS_KEY, CONFIG.MOMENTS_SETTINGS_KEY, CONFIG.POMODORO_KEY,
+            CONFIG.MAIN_CONTEXT_LOG_KEY, CONFIG.AGENT_CONTEXT_LOG_KEY, CONFIG.PROACTIVE_CONTEXT_LOG_KEY]);
+        const entries = Object.entries(data);
+        if (!entries.some(([key]) => listKeys.has(key) || objectKeys.has(key) || /^TW_USAGE_V[12]:/.test(key))) {
+            throw new Error('导入失败：没有找到 TeleWindy 备份记录');
         }
-
-        const text = JSON.stringify(data);
-
-        if (text === '{}' || text === '[]' || text.length < 50) {
-            throw new Error('导入失败：备份疑似为空，已取消导入');
-        }
-
-        console.warn('⚠️ 准备清空 DB，导入 keys:', keys);
-
-        // 1. 到这里才允许清空当前数据库
-        await DB.clear();
-
-        // 2. 遍历导入
-        const promises = keys.map(async (key) => {
-            let value = data[key];
-
-            console.log(
-                '准备处理 key:',
-                key,
-                '原始 value 类型:',
-                typeof value,
-                '是否数组:',
-                Array.isArray(value)
-            );
-
-            // 尝试解析 JSON 字符串回对象，因为 export 时把对象转成了字符串
-            try {
-                if (typeof value === 'string') {
-                    console.log('尝试 JSON.parse key:', key);
-                    value = JSON.parse(value);
-                    console.log(
-                        'JSON.parse 成功 key:',
-                        key,
-                        '解析后类型:',
-                        typeof value,
-                        '是否数组:',
-                        Array.isArray(value)
-                    );
+        const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+        for (const entry of entries) {
+            const [key, raw] = entry;
+            let value = raw;
+            if (typeof raw === 'string') {
+                try { value = JSON.parse(raw); } catch {
+                    // ★ 附加记录兼容旧版纯文本；已知业务记录会在下面按结构校验。
                 }
-            } catch (e) {
-                console.warn('JSON.parse 失败，保持原样 key:', key, e);
             }
-
-            // 解密 Token
-            if (key === CONFIG.SETTINGS_KEY && value && typeof value === 'object') {
-                if (value.GIST_TOKEN && value.GIST_TOKEN.startsWith('ENC_')) {
-                    try {
-                        value.GIST_TOKEN = atob(value.GIST_TOKEN.replace('ENC_', ''));
-                        console.log('Token 解密成功');
-                    } catch (e) {
-                        console.error('Token decrypt failed', e);
+            if ((listKeys.has(key) && (!Array.isArray(value) || !value.every(isRecord)))
+                || (objectKeys.has(key) && !isRecord(value))) {
+                throw new Error('导入失败：备份记录格式不正确（' + key + '）');
+            }
+            if (key === CONFIG.STORAGE_KEY || key === CONFIG.GROUP_CHAT_KEY) {
+                for (const contact of value) {
+                    if (!Array.isArray(contact.history) || !contact.history.every(isRecord)) {
+                        throw new Error('导入失败：聊天记录格式不正确');
                     }
                 }
             }
+            if (key === CONFIG.SETTINGS_KEY && typeof value.GIST_TOKEN === 'string' && value.GIST_TOKEN.startsWith('ENC_')) {
+                value = { ...value, GIST_TOKEN: atob(value.GIST_TOKEN.slice(4)) };
+            }
+            entry[1] = value;
+        }
 
-            console.log('准备写入 DB key:', key);
-
-            // 写入 DB
-            await DB.set(key, value);
-
-            console.log('✅ 已写入 DB key:', key);
+        // ★ 空壳即使带有合法键名，也不能覆盖本机现有数据。
+        const hasData = entries.some(([, value]) => {
+            if (Array.isArray(value)) return value.length > 0;
+            if (isRecord(value)) return Object.keys(value).length > 0;
+            return value != null && value !== '';
         });
+        if (!hasData) throw new Error('导入失败：备份内容为空，已取消导入');
 
-        await Promise.all(promises);
-
-
-        console.log('✅ Import finished.');
-        console.groupEnd(); 
+        await DB.replaceAll(entries);
+        console.log('备份恢复成功，已写入记录数：', entries.length);
     },
 
     /* ===================== 心迹 ===================== */

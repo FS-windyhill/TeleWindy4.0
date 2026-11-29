@@ -10,7 +10,7 @@
 //   - _askBackupPassphrase(): 用站内弹窗索取/复用同步主密码
 //   - forgetRememberedPassphrase(): 清掉本浏览器记住的同步主密码
 //   - _encryptBackupPayload(): 上传前加密整个备份 data，保护 API Key / Token
-//   - _decryptBackupIfNeeded(): 恢复时识别加密备份，并用同步主密码解开
+//   - _decryptCloudBackup(): 恢复时识别加密备份，并用同步主密码解开
 //   - _validateBackupBeforeUpload(): 上传前检查明文/密文备份结构，避免空备份覆盖云端
 const CloudSync = {
     rememberPassphraseKey: 'TW_SYNC_BACKUP_PASSPHRASE_V1',
@@ -313,8 +313,9 @@ const CloudSync = {
         };
     },
 
-    async _decryptBackupIfNeeded(json) {
-        if (!json || json.encrypted !== true) return json;
+    async _decryptCloudBackup(json) {
+        // ★ 云端恢复必须验证主密码和密文完整性；旧明文文件保留在手动导入入口。
+        if (json?.encrypted !== true) throw new Error('云恢复仅接受加密备份。旧明文备份请下载后使用本地导入。');
         if (!json.crypto || json.crypto.scheme !== 'PBKDF2-SHA256-AES-GCM') {
             throw new Error('加密备份格式不受支持');
         }
@@ -542,7 +543,7 @@ const CloudSync = {
                 backupDataJSON = await this._fetchFromGist(auth);
             }
 
-            const unlockedBackup = await this._decryptBackupIfNeeded(backupDataJSON);
+            const unlockedBackup = await this._decryptCloudBackup(backupDataJSON);
             const data = this._unwrapBackup(unlockedBackup);
 
             if (data && typeof data === 'object') {
@@ -562,33 +563,16 @@ const CloudSync = {
             data.settings.GIST_TOKEN = this._unmaskToken(data.settings.GIST_TOKEN);
         }
 
-        // 2. 临时备份关键设置 (因为下面要清空 LocalStorage)
-        const savedMode = localStorage.getItem('SYNC_MODE');
-        const savedUrl = localStorage.getItem('SYNC_CUSTOM_URL');
-        const savedGistId = localStorage.getItem(CONFIG.GIST_ID_KEY);
-
+        // ★ 同步地址等设备设置保存在 localStorage，恢复只替换 IndexedDB。
         try {
-            console.log('执行清空策略...');
-            // localStorage.clear(); // 不再需要清空 LocalStorage (除非你想删配置)
-
-            // 3. 恢复关键设置 (否则刷新页面后就忘了连哪里了)
-            if(savedMode) localStorage.setItem('SYNC_MODE', savedMode);
-            if(savedUrl) localStorage.setItem('SYNC_CUSTOM_URL', savedUrl);
-            if(savedGistId) localStorage.setItem(CONFIG.GIST_ID_KEY, savedGistId);
-
-            // 4. 写入数据
             await Storage.importFromBackup(data);
             
             this.showStatus('恢复成功！3秒后刷新');
             setTimeout(() => location.reload(), 3000);
 
         } catch (e) {
-            console.error(e);
-            if (e.name === 'QuotaExceededError' || e.message.includes('quota')) {
-                alert('❌ 空间不足：即使清空了本地数据，备份文件依然太大，无法写入手机浏览器。');
-            } else {
-                alert('恢复时发生未知错误: ' + e.message);
-            }
+            if (e.name === 'QuotaExceededError') throw new Error('空间不足，恢复已取消，原数据已保留');
+            throw e;
         }
     },
 

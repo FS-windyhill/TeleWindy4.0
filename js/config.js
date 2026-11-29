@@ -59,7 +59,7 @@ const CONFIG = {
     MOMENTS_PAGE_SIZE: 15, // 心迹分页数
     GIST_ID_KEY: 'telewindy-gist-id',
     // ★ 与 backend/worker.js 的公开版本对应；Worker 发布新功能时两处一起递增。
-    WORKER_VERSION: '2026.09.27.1',
+    WORKER_VERSION: '2026.11.29.4',
 
     MOMENTS_INJECT_COUNT: 2, // 用户动态对可见角色的聊天注入轮次
     CHARACTER_MOMENT_INJECT_COUNT: 2, // 角色自己的动态对作者本人的聊天注入轮次
@@ -68,6 +68,7 @@ const CONFIG = {
 
     DEFAULT: {
         API_URL: 'https://api.deepseek.com/v1/chat/completions',
+        API_TYPE: 'auto', // ★ 旧配置缺字段时自动识别；地址保留用户填写值。
         MODEL: 'deepseek-v4-flash',
         API_KEY: '', 
         ASYNC_BACKEND_ENABLED: false,
@@ -176,6 +177,7 @@ const CONFIG = {
         // ★ 图片处理方式：老用户默认沿用“视觉 API 转文字”，避免升级后误把图片发给纯文字模型。
         IMAGE_API_MODE: 'separate',
         VISION_URL: 'https://api.siliconflow.cn/v1/chat/completions',
+        VISION_API_TYPE: 'auto', // ★ 视觉预设独立选择协议，不跟随文字接口类型。
         VISION_KEY: '',
         VISION_MODEL: 'Qwen/Qwen3-VL-30B-A3B-Instruct',
         VISION_PROMPT: '请详细地描述这张图片的内容。不要发表评论，只需客观描述。',

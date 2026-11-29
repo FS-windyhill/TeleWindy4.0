@@ -324,7 +324,7 @@ const Pomodoro = {
         const settings = { ...STATE.settings, ASYNC_BACKEND_ENABLED: false, COUNT_AS_INTERACTION: false, MAX_TOKENS: 400 };
         const preset = (STATE.settings.API_PRESETS || [])[this.data.apiPresetIndex];
         if (preset) {
-            Object.assign(settings, { API_URL: preset.url, API_KEY: preset.key, MODEL: preset.model,
+            Object.assign(settings, { API_URL: preset.url, API_TYPE: preset.apiType || 'auto', API_KEY: preset.key, MODEL: preset.model,
                 CUSTOM_REQUEST_BODY_JSON: preset.extra_body_json || '' });
             if (Number.isFinite(Number(preset.temperature)) && preset.temperature !== '') settings.TEMPERATURE = Number(preset.temperature);
             if (Number(preset.max_tokens) > 0) settings.MAX_TOKENS = Number(preset.max_tokens);

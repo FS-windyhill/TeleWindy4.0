@@ -259,6 +259,7 @@ const ProactiveMessages = {
     getRequestSettings(contact) {
         const settings = {
             API_URL: STATE.settings.API_URL,
+            API_TYPE: STATE.settings.API_TYPE || 'auto',
             API_KEY: STATE.settings.API_KEY,
             MODEL: STATE.settings.MODEL,
             MAX_TOKENS: 1200,
@@ -279,6 +280,7 @@ const ProactiveMessages = {
         }
         if (preset) {
             settings.API_URL = preset.url || settings.API_URL;
+            settings.API_TYPE = preset.apiType || 'auto';
             settings.API_KEY = preset.key || settings.API_KEY;
             settings.MODEL = preset.model || settings.MODEL;
             settings.TEMPERATURE = Number.isFinite(Number(preset.temperature)) && preset.temperature !== '' ? Number(preset.temperature) : settings.TEMPERATURE;
@@ -300,8 +302,9 @@ const ProactiveMessages = {
         const selectedIds = new Set(this.settings().characterIds.map(String));
         let contacts = (STATE.contacts || []).filter(contact => selectedIds.has(String(contact.id)));
         if (!contacts.length) contacts = (STATE.contacts || []).slice(0, 1);
-        const urls = contacts.map(contact => this.getRequestSettings(contact).API_URL).filter(Boolean);
-        if (!urls.length && STATE.settings.API_URL) urls.push(STATE.settings.API_URL);
+        const urls = contacts.map(contact => { const s = this.getRequestSettings(contact);
+            return s.API_URL ? ModelApi.resolve(s.API_URL, s.API_TYPE, s.MODEL).url : ''; }).filter(Boolean);
+        if (!urls.length && STATE.settings.API_URL) urls.push(ModelApi.resolve(STATE.settings.API_URL, STATE.settings.API_TYPE, STATE.settings.MODEL).url);
         return [...new Set(urls.map(url => String(url).trim()).filter(Boolean))];
     },
 
@@ -405,7 +408,10 @@ const ProactiveMessages = {
             credentialMode: this.workerCredentialMode(),
             // ★ 私人 Worker 会立即加密并只保存密文；高级 Secret 模式不向 Worker 发送前端 Key。
             apiKey: this.executionMode() === 'private_worker' ? (requestSettings.API_KEY || '') : '',
-            apiUrl: requestSettings.API_URL || '',
+            apiUrl: forWorker && requestSettings.API_URL
+                ? ModelApi.resolve(requestSettings.API_URL, requestSettings.API_TYPE, requestSettings.MODEL).url
+                : (requestSettings.API_URL || ''),
+            apiType: requestSettings.API_TYPE || 'auto',
             model: requestSettings.MODEL || '',
             temperature: requestSettings.TEMPERATURE,
             maxTokens: requestSettings.MAX_TOKENS,

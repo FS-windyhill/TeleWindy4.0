@@ -54,7 +54,10 @@ function harness() {
         data.set(key, structuredClone(value));
     };
     context.DB.exportAll = async () => Object.fromEntries(data);
-    context.DB.clear = async () => data.clear();
+    context.DB.replaceAll = async entries => {
+        data.clear();
+        for (const [key, value] of entries) data.set(key, structuredClone(value));
+    };
     const methods = ['escapeHtml', 'getInlineSearch', 'setInlineSearchStatus', 'createSearchPattern', 'matchesSearch',
         'highlightSearchText', 'renderSearchableText', 'buildSearchResultPreview', 'handleMessageAction', 'handleOfflineMessageAction'];
     vm.runInContext(`globalThis.App = ({${methods.map(method).join('\n')}});`, context);

@@ -64,13 +64,19 @@ for (const mode of ['stored_client_key', 'server_secret']) {
         const { jobId } = await response.json();
         assert.deepEqual(queued, [{ jobId }]);
         const body = [...payloads.values()].map(JSON.parse)[0];
-        assert.equal(body.upstream.apiKey, mode === 'stored_client_key' ? 'private-key' : 'secret-key');
+        if (mode === 'server_secret') {
+            assert.deepEqual(body.upstream, { id: 'default', authMode: 'server_secret', apiType: 'auto' });
+            assert.ok(!JSON.stringify(body).includes('secret-key'));
+            env.UPSTREAM_API_KEY = 'rotated-key';
+        } else {
+            assert.equal(body.upstream.apiKey, 'private-key');
+        }
         assert.equal(body.proactiveObjectName, '');
         assert.equal(body.proactiveReplacement.messageId, 'morning');
         assert.equal(body.proactiveReplacement.revision, 'rev');
         const previousFetch = globalThis.fetch;
         globalThis.fetch = async (_url, options) => {
-            assert.equal(options.headers.Authorization || options.headers.authorization, `Bearer ${mode === 'stored_client_key' ? 'private-key' : 'secret-key'}`);
+            assert.equal(options.headers.Authorization || options.headers.authorization, `Bearer ${mode === 'stored_client_key' ? 'private-key' : 'rotated-key'}`);
             return Response.json({ choices: [{ message: { reasoning_content: '思考', content: '[2026-10-09 09:00] 新早安' } }] });
         };
         try { await runJob(jobId, body, env); } finally { globalThis.fetch = previousFetch; }
