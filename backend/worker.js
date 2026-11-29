@@ -3100,5 +3100,4 @@ const ModelApi = (() => {
     // ★ 缓存只属于当前浏览器页面；刷新后自然重建，不进入 IndexedDB / 预设 / 云备份。
     return typeof window !== 'undefined' && typeof document !== 'undefined' ? api.createRuntime() : api;
 })();
-if (typeof module !== 'undefined' && module.exports) module.exports = ModelApi;
 // ★★★★★ 模型接口工具（自动同步）END ★★★★★

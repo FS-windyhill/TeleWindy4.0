@@ -5,7 +5,12 @@ const root = path.join(__dirname, '..');
 const workerPath = path.join(root, 'backend/worker.js');
 const start = '// ★★★★★ 模型接口工具（自动同步）START ★★★★★';
 const end = '// ★★★★★ 模型接口工具（自动同步）END ★★★★★';
-const source = fs.readFileSync(path.join(root, 'js/model-api.js'), 'utf8').trim();
+const modelSource = fs.readFileSync(path.join(root, 'js/model-api.js'), 'utf8').trim();
+// ★ CommonJS 导出只供 Node 测试使用；Worker 是 ES module，内嵌时只保留协议工具本体。
+// 源文件导出方式改变时明确报错，避免静默把运行环境专用代码带进部署产物。
+const commonJsExport = "if (typeof module !== 'undefined' && module.exports) module.exports = ModelApi;";
+if (!modelSource.endsWith(commonJsExport)) throw new Error('模型工具导出格式已变化，请检查 Worker 同步脚本');
+const source = modelSource.slice(0, -commonJsExport.length).trimEnd();
 const worker = fs.readFileSync(workerPath, 'utf8');
 const section = `${start}\n${source}\n${end}`;
 const i = worker.indexOf(start), j = worker.indexOf(end);

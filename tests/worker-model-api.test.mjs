@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 const workerSource = await readFile(new URL('../backend/worker.js', import.meta.url), 'utf8');
-const modelSource = (await readFile(new URL('../js/model-api.js', import.meta.url), 'utf8')).trim();
+// ★ 共享协议本体保持一致，Node 专用导出不能进入 ES module 的 Worker。
+const modelSource = (await readFile(new URL('../js/model-api.js', import.meta.url), 'utf8')).trim()
+    .replace(/\nif \(typeof module[^\n]+$/, '').trimEnd();
 const { ModelApi, fetchChatCompletion, sanitizeVisionPayload, sanitizeAgentPayload, sanitizeProactiveCapsule } = await import(
     `data:text/javascript;base64,${Buffer.from(workerSource + '\nexport { ModelApi, fetchChatCompletion, sanitizeVisionPayload, sanitizeAgentPayload, sanitizeProactiveCapsule };').toString('base64')}`
 );
@@ -14,6 +16,7 @@ test('Worker 不在全局缓存不同任务的运行配置', () => {
 });
 
 test('Worker 内嵌协议工具与单一源文件一致', () => {
+    assert.doesNotMatch(workerSource, /\bmodule\.exports\b/, 'Worker 不能包含 CommonJS 导出');
     assert.ok(workerSource.includes(`// ★★★★★ 模型接口工具（自动同步）START ★★★★★\n${modelSource}\n// ★★★★★ 模型接口工具（自动同步）END ★★★★★`),
         '请运行 node scripts/sync-model-api.cjs');
 });
