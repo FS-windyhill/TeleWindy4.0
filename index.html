@@ -17,8 +17,8 @@
     <!-- ★ KaTeX 的脚本、样式和字体随同一官方版本更新；版本参数让旧页面缓存及时失效。 -->
     <link rel="stylesheet" href="./vendor/katex/katex.min.css?v=0.19.1">
 
-    <!-- ★ 长期记忆弹窗统一背景模糊，更新版本参数避免 PWA 沿用旧样式。 -->
-    <link rel="stylesheet" href="./style.css?v=20261127-contact-add-menu-1">
+    <!-- ★ 夕拾导入导出分组更新，版本参数避免 PWA 沿用旧样式。 -->
+    <link rel="stylesheet" href="./style.css?v=20261201-xi-shi-import-1">
 </head>
 <body>
 
@@ -883,7 +883,7 @@
                 <button type="button" id="xi-shi-detail-back-btn" class="header-icon-btn left" title="返回夕拾"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg></button>
                 <h1 id="xi-shi-detail-title">夕拾</h1>
                 <!-- ★ 沿用长期记忆的省略号图形，尺寸交给 header 的 icon 规则，与返回箭头一致。 -->
-                <button type="button" id="xi-shi-export-open" class="header-icon-btn right" title="导出夕拾" aria-label="导出夕拾" aria-haspopup="dialog">
+                <button type="button" id="xi-shi-export-open" class="header-icon-btn right" title="导入 / 导出夕拾" aria-label="导入 / 导出夕拾" aria-haspopup="dialog">
                     <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
                 </button>
             </header>
@@ -898,26 +898,41 @@
         </div>
         <!-- ★★★★★ 夕拾：角色列表 / 收藏快照 END ★★★★★ -->
 
-        <!-- ★ 夕拾导出参考朋友圈设置的单层内容区，类名独立；格式按钮点击后直接下载。 -->
+        <!-- ★ 夕拾导入导出按格式分卡；参考朋友圈概率卡片，业务类名保持独立。 -->
         <div id="modal-xi-shi-export" class="modal-overlay xi-shi-export-bg hidden">
             <div class="xi-shi-export-panel" role="dialog" aria-modal="true" aria-labelledby="xi-shi-export-title" aria-describedby="xi-shi-export-status">
                 <!-- ★ 关闭入口放在标题右侧，标题保留居中；SVG 只负责图形，按钮保留可读名称。 -->
                 <div class="xi-shi-export-header">
-                    <h3 id="xi-shi-export-title">导出夕拾</h3>
-                    <button type="button" id="xi-shi-export-close" class="xi-shi-export-close" title="关闭" aria-label="关闭导出夕拾">
+                    <h3 id="xi-shi-export-title">导入 / 导出夕拾</h3>
+                    <button type="button" id="xi-shi-export-close" class="xi-shi-export-close" title="关闭" aria-label="关闭导入导出夕拾">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
                     </button>
                 </div>
                 <div class="xi-shi-export-body">
                     <p id="xi-shi-export-status" class="xi-shi-export-hint" role="status"></p>
-                    <div class="xi-shi-export-option">
-                        <button type="button" id="xi-shi-export-json" class="xi-shi-export-download" aria-describedby="xi-shi-export-json-hint">导出成 JSON</button>
-                        <p id="xi-shi-export-json-hint" class="xi-shi-export-hint">每条夕拾保存为一条记录，包含 role 和 context 字段。</p>
-                    </div>
-                    <div class="xi-shi-export-option">
-                        <button type="button" id="xi-shi-export-txt" class="xi-shi-export-download" aria-describedby="xi-shi-export-txt-hint">导出成纯文本</button>
-                        <p id="xi-shi-export-txt-hint" class="xi-shi-export-hint">以“我 / 角色名”标注说话人，方便直接阅读。</p>
-                    </div>
+                    <section class="xi-shi-transfer-card" aria-label="JSON 导入导出">
+                        <div class="xi-shi-export-option">
+                            <button type="button" id="xi-shi-export-json" class="xi-shi-export-download" aria-describedby="xi-shi-export-json-hint">导出成 JSON</button>
+                            <p id="xi-shi-export-json-hint" class="xi-shi-export-hint">保存带版本号的完整夕拾备份，保留内容、时间、星标及气泡类型。</p>
+                        </div>
+                        <div class="xi-shi-export-option">
+                            <button type="button" id="xi-shi-import-json" class="xi-shi-export-download" aria-describedby="xi-shi-import-json-hint">从 JSON 导入</button>
+                            <p id="xi-shi-import-json-hint" class="xi-shi-export-hint">覆盖当前角色的全部夕拾。兼容旧版 role / context 数组；旧版不含时间和星标。无效记录会跳过并提示。</p>
+                            <input type="file" id="xi-shi-import-json-file" accept=".json,application/json" hidden>
+                        </div>
+                    </section>
+                    <section class="xi-shi-transfer-card" aria-label="纯文本导入导出">
+                        <div class="xi-shi-export-option">
+                            <button type="button" id="xi-shi-export-txt" class="xi-shi-export-download" aria-describedby="xi-shi-export-txt-hint">导出成纯文本</button>
+                            <p id="xi-shi-export-txt-hint" class="xi-shi-export-hint">以“我 / 角色名”标注说话人，方便直接阅读。</p>
+                        </div>
+                        <div class="xi-shi-export-option">
+                            <button type="button" id="xi-shi-import-txt" class="xi-shi-export-download" aria-describedby="xi-shi-import-txt-hint">从文本导入</button>
+                            <p id="xi-shi-import-txt-hint" class="xi-shi-export-hint">按独立成行的“我： / 角色名：”识别，覆盖当前角色的全部夕拾；不恢复时间和星标。无法识别的部分跳过并提示。正文含同样的说话人行时可能误分条，完整恢复建议使用 JSON。</p>
+                            <input type="file" id="xi-shi-import-txt-file" accept=".txt,text/plain" hidden>
+                        </div>
+                    </section>
+                    <p id="xi-shi-import-report" class="xi-shi-export-hint xi-shi-import-report" role="status" aria-live="polite"></p>
                     <p class="xi-shi-export-hint">按面板顺序导出全部夕拾：星标优先，同组内按消息时间从新到旧，保留正文、【思考过程】和【图片描述】。</p>
                 </div>
             </div>
@@ -3580,7 +3595,7 @@
     <script src="./js/custom-css.js?v=20261101-prefix-parser-1"></script>
     <!-- ★ 气泡身份要先于存储迁移、历史过滤和聊天页加载。 -->
     <script src="./js/chat-bubbles.js?v=20261127-group-interactions-1"></script>
-    <script src="./js/storage.js?v=20261129-backup-security-1"></script>
+    <script src="./js/storage.js?v=20261201-xi-shi-commit-1"></script>
     <!-- ★ 存储统计只在打开管理页时读取旧数据，不改变 IndexedDB 格式。 -->
     <script src="./js/storage-space.js?v=20261024-4"></script>
     <script src="./js/usage-stats.js?v=20261024-usage-cache-3"></script>
@@ -3591,7 +3606,7 @@
     <!-- ★ 电话独立管理临时会话与音频，不把电话模式写入角色持久化字段。 -->
     <script src="./js/phone-call.js?v=20261121-phone-wake-lock-1"></script>
     <!-- ★ 夕拾只读纪念快照，复用现有列表搜索，不参与 AI 上下文。 -->
-    <script src="./js/xi-shi.js?v=20261125-export-order-3"></script>
+    <script src="./js/xi-shi.js?v=20261201-import-1"></script>
     <script src="./js/phone-history.js?v=20261119-phone-history-2"></script>
     <script src="./js/chat-voice-input.js?v=20261116-chat-voice-toast-3"></script>
     <!-- ★ 世界感知这次扩展了天气适配器，带版本参数避免旧静态缓存继续拿到单天气源脚本。 -->

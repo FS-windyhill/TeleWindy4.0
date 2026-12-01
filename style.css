@@ -14451,17 +14451,26 @@ body.dark-mode .xi-shi-source {
     box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.05);
 }
 .xi-shi-export-option + .xi-shi-export-option { margin-top: 20px; }
-.xi-shi-export-hint { margin: 5px 0 9px; color: #8d929a; font-size: 0.75rem; line-height: 1.45; overflow-wrap: anywhere; }
+/* ★ 按格式配对导入导出；外观参考概率卡片，独立类名避免朋友圈设置样式互相影响。 */
+.xi-shi-transfer-card { padding: 15px; border-radius: 14px; background: rgba(255, 255, 255, 0.6); color: #444; }
+.xi-shi-transfer-card + .xi-shi-transfer-card { margin-top: 15px; }
+.xi-shi-transfer-card .xi-shi-export-option:last-child > .xi-shi-export-hint { margin-bottom: 0; }
+.xi-shi-import-report { white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
+.xi-shi-import-report:empty { display: none; }
+body.dark-mode .xi-shi-transfer-card { color: #e0e0e0; background: rgba(60, 60, 60, 0.58); }
+.xi-shi-export-hint { margin: 5px 0 9px; color: #858585; font-size: 0.75rem; line-height: 1.45; overflow-wrap: anywhere; }
 #xi-shi-export-status { margin: 0 0 16px; }
 .xi-shi-export-body > .xi-shi-export-hint:last-child { margin: 16px 0 0; }
-/* ★ 格式按钮直接下载，边框与底色参考保存按钮；禁用态明确提示空列表不可导出。 */
+/* ★ 导出直接下载，导入选择文件后确认；空列表仍允许导出，禁用态只用于导入处理中。 */
 .xi-shi-export-download {
     padding: 10px 20px;
     border-radius: 8px;
     font: inherit;
     font-size: 0.9rem;
     cursor: pointer;
+    border: 0.7px solid var(--btn-border-color);
     background: var(--btn-color);
+    color: #333;
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
 }
@@ -14471,7 +14480,12 @@ body.dark-mode .xi-shi-source {
 .xi-shi-export-close:focus-visible { outline: 2px solid var(--primary-btn-text); outline-offset: 3px; }
 body.dark-mode .modal-overlay.xi-shi-export-bg { background: rgba(0, 0, 0, 0.25); }
 body.dark-mode .xi-shi-export-body { background: rgba(20, 20, 20, 0.92); }
-body.dark-mode .xi-shi-export-download { color: #fff; border: 2px solid var(--primary-btn-text); }
+body.dark-mode .xi-shi-export-download {
+    background: var(--btn-color);
+    color: #ffffff;
+    border: 0.7px solid #a9a9a9;
+
+}
 
 /* ★ 通用提示默认隐藏；夕拾通过 hidden 属性切换，非空态主动显示。 */
 #xi-shi-empty, #xi-shi-detail-empty { display: block; }

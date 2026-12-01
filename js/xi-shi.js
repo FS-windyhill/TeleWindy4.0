@@ -5,6 +5,7 @@
 const XiShi = {
     contactId: null,
     pending: Promise.resolve(),
+    importing: false,
 
     records(contactId = this.contactId) {
         return (STATE.xiShiRecords || []).filter(record => record.contactId === contactId);
@@ -87,6 +88,8 @@ const XiShi = {
     },
 
     content(record) {
+        // ★ 导入的旧文件已拆分展示区，直接读取可避免正文里的思考标签被再次解释。
+        if (typeof record.thought === 'string') return { text: record.text, thought: record.thought, imageDescription: record.imageDescription || '' };
         if (record.bubbleType === 'thought') return { text: '', thought: record.text, imageDescription: '' };
         // ★ 用户消息的系统时间戳移到卡片左上角；角色自己写的日期和文字保持原样。
         let text = record.role === 'user' && !record.bubbleType ? record.text.replace(ChatBubbles.timestampRegex, '') : record.text;
@@ -108,11 +111,11 @@ const XiShi = {
         return [content.thought, content.text, content.imageDescription].filter(Boolean).join('\n\n');
     },
 
-    // ★ 导出只读当前角色的完整快照，沿用面板的星标优先、时间倒序；不受搜索筛选影响，也不回读聊天正文。
+    // ★ 纯文本只读当前角色的完整快照，沿用面板的星标优先、时间倒序；不受搜索筛选影响，也不回读聊天正文。
     exportData() {
         return this.sorted().map(record => {
             const content = this.content(record);
-            // ★ 两种文件共用同一份文本；折叠状态不影响导出，标签保留思考与识图描述的含义。
+            // ★ 沿用旧纯文本格式；折叠状态不影响导出，标签保留思考与识图描述的含义。
             const context = [content.text,
                 content.thought ? `【思考过程】\n${content.thought}` : '',
                 content.imageDescription ? `【图片描述】\n${content.imageDescription}` : '']
@@ -121,15 +124,23 @@ const XiShi = {
         });
     },
 
+    // ★ v1 保存完整快照及角色提示；补齐旧收藏依赖原消息的排序信息，跨设备也能独立恢复。
+    exportBackup(contact) {
+        return { format: 'telewindy-xi-shi', version: 1, exportedAt: new Date().toISOString(),
+            contact: { id: contact.id, name: contact.name },
+            records: Storage.prepareXiShiRecords(this.sorted()).map(record => {
+                const position = this.chronology(record);
+                return { ...record, messageTimeMs: position.time, sourceOrder: position.order, bubbleOrder: position.bubble };
+            }) };
+    },
+
     openExport() {
         const contact = STATE.contacts.find(item => item.id === this.contactId);
         if (!contact) return;
         const count = this.records().length;
-        document.getElementById('xi-shi-export-status').textContent = count
-            ? `将导出${contact.name}的全部 ${count} 条夕拾。` : '还没有夕拾，收藏后再来导出吧。';
-        ['json', 'txt'].forEach(format => { document.getElementById(`xi-shi-export-${format}`).disabled = !count; });
+        document.getElementById('xi-shi-export-status').textContent = `【${contact.name}】的夕拾，共 ${count} 条。导入将覆盖此角色的全部夕拾。`;
         document.getElementById('modal-xi-shi-export').classList.remove('hidden');
-        document.getElementById(count ? 'xi-shi-export-json' : 'xi-shi-export-close').focus();
+        document.getElementById('xi-shi-export-json').focus();
     },
 
     closeExport() {
@@ -142,13 +153,8 @@ const XiShi = {
         if (!contact || !['json', 'txt'].includes(format)) return;
         let url, anchor;
         try {
-            const data = this.exportData();
-            if (!data.length) {
-                this.openExport();
-                return;
-            }
-            const text = format === 'json' ? JSON.stringify(data, null, 2)
-                : data.map(item => `${item.role === 'user' ? '我' : contact.name}：\n${item.context}`).join('\n\n');
+            const text = format === 'json' ? JSON.stringify(this.exportBackup(contact), null, 2)
+                : this.exportData().map(item => `${item.role === 'user' ? '我' : contact.name}：\n${item.context}`).join('\n\n');
             const blob = new Blob([text], { type: format === 'json' ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8' });
             url = URL.createObjectURL(blob);
             anchor = document.createElement('a');
@@ -167,6 +173,159 @@ const XiShi = {
             anchor?.remove();
             // ★ 等浏览器接管下载后再释放临时 URL，连续导出也不会积累资源。
             if (url) setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+    },
+
+    // ★ 旧 JSON 与文本只包含展示内容；按原导出标签还原折叠区，不伪造消息时间或星标。
+    legacyRecord(role, context, order) {
+        const parts = { text: '', thought: '', imageDescription: '' };
+        let field = 'text';
+        context.replace(/\r\n?/g, '\n').split('\n').forEach(line => {
+            if (line === '【思考过程】') field = 'thought';
+            else if (line === '【图片描述】') field = 'imageDescription';
+            else parts[field] += `${line}\n`;
+        });
+        Object.keys(parts).forEach(key => { parts[key] = parts[key].trim(); });
+        return { role, ...parts, source: 'import', sourceMessageId: '', sourceBubbleKey: '',
+            bubbleType: '', bubbleOrder: -1, sourceOrder: order, messageTime: '时间未知',
+            messageTimeMs: 0, collectedAt: Date.now(), starredAt: 0 };
+    },
+
+    // ★ 只接收夕拾字段，不把文件里的附件或任意属性写入状态；坏记录逐条跳过，其余记录仍可恢复。
+    parseJSONImport(text) {
+        let data;
+        try { data = JSON.parse(text.replace(/^\uFEFF/, '')); }
+        catch { throw new Error('JSON 无法解析，请检查文件是否完整；当前夕拾未改动。'); }
+        const legacy = Array.isArray(data);
+        if (!legacy && (data?.format !== 'telewindy-xi-shi' || data.version !== 1 || !Array.isArray(data.records))) {
+            throw new Error('不支持的夕拾 JSON 格式或版本，请选择夕拾导出的文件。');
+        }
+        const rows = legacy ? data : data.records;
+        const records = [], issues = [];
+        rows.forEach((row, index) => {
+            try {
+                if (!row || !['user', 'assistant'].includes(row.role)) throw new Error('说话人无效');
+                let record;
+                if (legacy) {
+                    if (typeof row.context !== 'string') throw new Error('缺少文字内容');
+                    record = this.legacyRecord(row.role, row.context, rows.length - index);
+                } else {
+                    if (typeof row.text !== 'string') throw new Error('缺少文字内容');
+                    for (const key of ['id', 'sourceMessageId', 'sourceBubbleKey', 'imageDescription', 'thought']) {
+                        if (row[key] !== undefined && typeof row[key] !== 'string') throw new Error(`${key} 格式错误`);
+                    }
+                    for (const key of ['messageTimeMs', 'collectedAt', 'starredAt']) {
+                        if (row[key] !== undefined && (!Number.isFinite(row[key]) || row[key] < 0)) throw new Error(`${key} 格式错误`);
+                    }
+                    for (const key of ['sourceOrder', 'bubbleOrder']) {
+                        if (row[key] !== undefined && (!Number.isInteger(row[key]) || row[key] < -1)) throw new Error(`${key} 格式错误`);
+                    }
+                    if (row.bubbleType !== undefined && !['', 'text', 'thought', 'image'].includes(row.bubbleType)) throw new Error('气泡类型无效');
+                    if (row.source !== undefined && !['history', 'offlineHistory', 'import'].includes(row.source)) throw new Error('来源类型无效');
+                    if (row.messageTime !== undefined && typeof row.messageTime !== 'string'
+                        && !(Number.isFinite(row.messageTime) && row.messageTime >= 0)) throw new Error('消息时间格式错误');
+                    record = { role: row.role, text: row.text, imageDescription: row.imageDescription || '',
+                        source: row.source || 'import', sourceMessageId: row.sourceMessageId || '', sourceBubbleKey: row.sourceBubbleKey || '',
+                        bubbleType: row.bubbleType || '', bubbleOrder: row.bubbleOrder ?? -1, sourceOrder: row.sourceOrder ?? rows.length - index,
+                        messageTime: row.messageTime ?? '', messageTimeMs: row.messageTimeMs || 0,
+                        collectedAt: row.collectedAt ?? Date.now(), starredAt: row.starredAt || 0 };
+                    if (row.id) record.id = row.id;
+                    if (row.thought !== undefined) record.thought = row.thought;
+                }
+                if (!Object.values(this.content(record)).some(value => value.trim())) throw new Error('内容为空');
+                records.push(record);
+            } catch (error) { issues.push(`第 ${index + 1} 条：${error.message}`); }
+        });
+        return { records, issues, sourceName: legacy ? '' : String(data.contact?.name || ''),
+            sourceId: legacy ? null : data.contact?.id };
+    },
+
+    // ★ 旧纯文本没有可靠边界，只按独立成行的说话人切分；代码围栏内的相同文字仍属于正文。
+    // ★ 多个陌生名字不猜归属：保留“我”和当前角色可识别的条目，报告其他条目的行号。
+    parseTextImport(text, contact) {
+        const blocks = [], issues = [];
+        let block = null, fence = null, prefix = [];
+        const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+        lines.forEach((line, index) => {
+            const marker = line.match(/^\s*(`{3,}|~{3,})/);
+            if (marker) {
+                if (!fence) fence = marker[1];
+                else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && /^\s*(`+|~+)\s*$/.test(line)) fence = null;
+                (block ? block.lines : prefix).push(line);
+                return;
+            }
+            const label = !fence && line.match(/^([^\s：:][^：:]*?)[：:]\s*$/);
+            if (label) {
+                block = { name: label[1].trim(), line: index + 1, lines: [] };
+                blocks.push(block);
+            } else (block ? block.lines : prefix).push(line);
+        });
+        if (prefix.some(line => line.trim())) issues.push('文件开头：缺少说话人，已跳过');
+        const names = [...new Set(blocks.map(item => item.name).filter(name => name !== '我'))];
+        const speaker = names.includes(contact.name) && contact.name !== '我' ? contact.name : names.length === 1 ? names[0] : null;
+        const records = [];
+        blocks.forEach((item, index) => {
+            if (item.name !== '我' && item.name !== speaker) {
+                issues.push(`第 ${item.line} 行：无法确定【${item.name}】的归属，已跳过`);
+                return;
+            }
+            const record = this.legacyRecord(item.name === '我' ? 'user' : 'assistant', item.lines.join('\n'), blocks.length - index);
+            if (!Object.values(this.content(record)).some(value => value.trim())) {
+                issues.push(`第 ${item.line} 行：内容为空，已跳过`);
+            } else records.push(record);
+        });
+        return { records, issues, sourceName: speaker || '', sourceId: null };
+    },
+
+    importIssueSummary(issues) {
+        if (!issues.length) return '';
+        return `\n\n有 ${issues.length} 处内容无法导入：\n${issues.slice(0, 6).join('\n')}${issues.length > 6 ? '\n其余问题请查看下方详细报告。' : ''}`;
+    },
+
+    // ★ 选择文件前锁定目标角色；解析和确认均不写库，排队写入成功后才替换内存并刷新界面。
+    async importFile(file, format, contactId) {
+        if (!file || this.importing) return false;
+        this.importing = true;
+        ['json', 'txt'].forEach(kind => { document.getElementById(`xi-shi-import-${kind}`).disabled = true; });
+        const report = document.getElementById('xi-shi-import-report');
+        report.textContent = '';
+        try {
+            const text = await file.text();
+            const contact = STATE.contacts.find(item => item.id === contactId);
+            if (!contact) throw new Error('目标角色已不存在，当前夕拾未改动。');
+            const result = format === 'json' ? this.parseJSONImport(text) : this.parseTextImport(text, contact);
+            const { records, issues, sourceName, sourceId } = result;
+            report.textContent = issues.length ? `跳过内容的详细报告：\n${issues.join('\n')}` : '';
+            if (!records.length) throw new Error(`没有可导入的有效夕拾，当前内容未改动。${this.importIssueSummary(issues)}`);
+            // ★ 等已发起的收藏/星标落盘，再确认实际覆盖数量；保存阶段仍检查目标是否存在。
+            await this.pending;
+            const nameHint = sourceName && sourceName !== contact.name ? `\n文件中的角色名为【${sourceName}】，将作为【${contact.name}】的夕拾导入。` : '';
+            if (!confirm(`将向【${contact.name}】的夕拾导入 ${records.length} 条记录，覆盖现有 ${this.records(contactId).length} 条夕拾。${nameHint}${this.importIssueSummary(issues)}\n\n此操作无法撤销，是否继续？`)) return false;
+            return await this.enqueue(async () => {
+                if (!STATE.contacts.some(item => item.id === contactId)) throw new Error('目标角色已不存在');
+                const others = (STATE.xiShiRecords || []).filter(record => record.contactId !== contactId);
+                const ids = new Set(others.map(record => record.id));
+                const imported = records.map(record => {
+                    let id = record.id;
+                    if (!id || ids.has(id)) { do { id = ChatBubbles.newKey(); } while (ids.has(id)); }
+                    ids.add(id);
+                    // ★ 跨角色导入保留来源身份作记录，但不再回查目标角色的聊天，避免同名消息 ID 错配。
+                    return { ...record, id, contactId, source: sourceId === contactId ? record.source : 'import' };
+                });
+                const next = [...others, ...imported];
+                await Storage.saveXiShi(next);
+                STATE.xiShiRecords = next;
+                if (this.contactId === contactId) { this.render('xi-shi-detail'); this.openExport(); }
+                alert(`已为【${contact.name}】导入 ${imported.length} 条夕拾。${this.importIssueSummary(issues)}`);
+                return true;
+            });
+        } catch (error) {
+            console.warn('[夕拾] 导入失败:', error);
+            alert(`夕拾导入失败：${error.message}`);
+            return false;
+        } finally {
+            this.importing = false;
+            ['json', 'txt'].forEach(kind => { document.getElementById(`xi-shi-import-${kind}`).disabled = false; });
         }
     },
 
@@ -343,6 +502,15 @@ const XiShi = {
         document.getElementById('xi-shi-export-close').addEventListener('click', () => this.closeExport());
         ['json', 'txt'].forEach(format => {
             document.getElementById(`xi-shi-export-${format}`).addEventListener('click', () => this.downloadExport(format));
+            const input = document.getElementById(`xi-shi-import-${format}-file`);
+            let targetId = null;
+            document.getElementById(`xi-shi-import-${format}`).addEventListener('click', () => {
+                if (this.importing) return;
+                targetId = this.contactId;
+                input.value = ''; // ★ 同一文件允许重选，取消选择不触发任何覆盖。
+                input.click();
+            });
+            input.addEventListener('change', () => this.importFile(input.files?.[0], format, targetId));
         });
         const exportModal = document.getElementById('modal-xi-shi-export');
         exportModal.addEventListener('click', event => { if (event.target === exportModal) this.closeExport(); });

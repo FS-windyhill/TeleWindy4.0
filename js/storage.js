@@ -76,14 +76,17 @@ const DB = {
         });
     },
 
-    async set(key, value) {
+    async set(key, value, waitForCommit = false) {
         const db = await this.open();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(this.storeName, 'readwrite');
             const store = tx.objectStore(this.storeName);
             const req = store.put(value, key);
-            req.onsuccess = () => resolve();
+            // ★ 覆盖夕拾等操作需要等事务提交；put 成功后仍可能因配额/事务中止而回滚。
+            req.onsuccess = () => { if (!waitForCommit) resolve(); };
             req.onerror = () => reject(req.error);
+            tx.oncomplete = () => { db.close(); if (waitForCommit) resolve(); };
+            tx.onabort = () => { db.close(); reject(tx.error || new Error('保存事务已取消')); };
         });
     },
 
@@ -621,7 +624,7 @@ const Storage = {
 
     // ★ 夕拾先写入候选列表，成功后由模块提交内存；沿用整库备份，无需新建 objectStore。
     async saveXiShi(records = STATE.xiShiRecords) {
-        await DB.set(CONFIG.XI_SHI_KEY, this.prepareXiShiRecords(records));
+        await DB.set(CONFIG.XI_SHI_KEY, this.prepareXiShiRecords(records), true);
     },
 
     // 保存角色心笺列表

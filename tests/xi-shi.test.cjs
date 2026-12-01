@@ -13,7 +13,7 @@ const method = name => {
 function harness() {
     let now = 1000, serial = 0, fail = false, accepted = true;
     const elements = new Map(), toasts = [], views = [], dialogs = [], data = new Map();
-    const downloads = [], blobs = new Map();
+    const downloads = [], blobs = new Map(), alerts = [];
     class Element {
         constructor() {
             this.children = []; this.events = {}; this.dataset = {}; this.value = ''; this.style = {};
@@ -43,7 +43,7 @@ function harness() {
         STATE: { contacts: [], xiShiRecords: [], settings: {} },
         Toast: { show: (text, options) => toasts.push({ text, options }) },
         UI: { switchView: view => views.push(view) },
-        confirm: text => { dialogs.push(text); return accepted; } });
+        confirm: text => { dialogs.push(text); return accepted; }, alert: text => alerts.push(text) });
     vm.runInContext(fs.readFileSync('js/config.js', 'utf8') + '\nglobalThis.CONFIG = CONFIG;', context);
     vm.runInContext(fs.readFileSync('js/chat-bubbles.js', 'utf8') + '\nglobalThis.ChatBubbles = ChatBubbles;', context);
     context.ChatBubbles.newKey = () => `key-${++serial}`;
@@ -73,7 +73,7 @@ function harness() {
     context.STATE.contacts = [contact];
     context.STATE.currentContactId = 'a';
     context.XiShi.contactId = 'a';
-    return { ...context, contact, get, data, toasts, views, dialogs, downloads,
+    return { ...context, contact, get, data, toasts, views, dialogs, downloads, alerts,
         clock: value => { now = value; }, fail: value => { fail = value; }, accept: value => { accepted = value; } };
 }
 
@@ -116,7 +116,13 @@ test('夕拾导出只含当前角色全部快照，星标优先且时间倒序�
         { role: 'assistant', context: '我很开心能遇到你\n\n【思考过程】\n珍惜这段相遇\n\n【图片描述】\n花园' },
         { role: 'user', context: '今天天气真好' }
     ];
-    assert.deepEqual(JSON.parse(await h.downloads[0].blob.text()), expected);
+    const backup = JSON.parse(await h.downloads[0].blob.text());
+    assert.equal(backup.format, 'telewindy-xi-shi');
+    assert.equal(backup.version, 1);
+    assert.equal(backup.contact.name, '喜羊羊');
+    assert.deepEqual(backup.records.map(record => record.id), ['pinned', 'late', 'early']);
+    assert.equal(backup.records[0].starredAt, 999);
+    assert.equal(backup.records[1].text, '<think>珍惜这段相遇</think>我很开心能遇到你');
     assert.match(h.downloads[0].name, /^喜羊羊的夕拾_\d{4}-\d{2}-\d{2}\.json$/);
     assert.equal(h.downloads[0].blob.type, 'application/json;charset=utf-8');
     assert.equal(h.downloads[0].anchor.removed, true);
@@ -129,24 +135,26 @@ test('夕拾导出只含当前角色全部快照，星标优先且时间倒序�
     assert.equal(h.get('modal-xi-shi-export').classList.contains('hidden'), true);
 });
 
-test('夕拾空列表禁止下载，独立思考/图片快照保留标签，下载失败提示且清理临时节点', async () => {
+test('夕拾空列表仍能下载，独立思考/图片快照保留类型，下载失败提示且清理临时节点', async () => {
     const h = harness();
     h.XiShi.openExport();
-    assert.equal(h.get('xi-shi-export-json').disabled, true);
-    assert.equal(h.get('xi-shi-export-txt').disabled, true);
+    assert.ok(!h.get('xi-shi-export-json').disabled);
+    assert.ok(!h.get('xi-shi-export-txt').disabled);
     h.XiShi.downloadExport('txt');
-    assert.equal(h.downloads.length, 0);
+    assert.equal(await h.downloads[0].blob.text(), '');
+    h.XiShi.downloadExport('json');
+    assert.deepEqual(JSON.parse(await h.downloads[1].blob.text()).records, []);
     h.contact.name = '喜/羊:羊';
     h.STATE.xiShiRecords = [
         { contactId: 'a', role: 'assistant', text: '独立思考', bubbleType: 'thought', messageTimeMs: 1 },
         { contactId: 'a', role: 'user', text: '', imageDescription: '图片描述', bubbleType: 'image', messageTimeMs: 2 }
     ];
     h.XiShi.downloadExport('json');
-    assert.deepEqual(JSON.parse(await h.downloads[0].blob.text()), [
-        { role: 'user', context: '【图片描述】\n图片描述' },
-        { role: 'assistant', context: '【思考过程】\n独立思考' }
-    ]);
-    assert.match(h.downloads[0].name, /^喜_羊_羊的夕拾_/);
+    const records = JSON.parse(await h.downloads[2].blob.text()).records;
+    assert.deepEqual(records.map(record => record.bubbleType), ['image', 'thought']);
+    assert.equal(records[0].imageDescription, '图片描述');
+    assert.equal(records[1].text, '独立思考');
+    assert.match(h.downloads[2].name, /^喜_羊_羊的夕拾_/);
     h.document.createElement = () => ({ click() { throw Error('下载失败'); }, remove() { this.removed = true; } });
     h.XiShi.downloadExport('txt');
     assert.equal(h.toasts.at(-1).text, '夕拾导出失败，请重试');
@@ -424,4 +432,172 @@ test('旧收藏和导入备份移除原图，正文、图片描述及置顶保�
     assert.equal(Object.hasOwn(record, 'imageExpired'), false);
     assert.equal(h.STATE.contacts[0].history[0].images[0], 'chat-original');
     assert.equal(Object.hasOwn(h.data.get(h.CONFIG.XI_SHI_KEY)[0], 'images'), false);
+});
+
+// ★ 导入执行真实解析、确认和保存；跨角色/失败用例同时断言原数据，避免只验证“提示成功”。
+const importText = (h, text, format = 'json', target = 'a') => h.XiShi.importFile({ text: async () => text }, format, target);
+
+test('新版 JSON 完整往返，改名后仍可恢复星标、时间、气泡及独立来源，重载后仍去重', async () => {
+    const h = harness();
+    const msg = { messageId: 'original', role: 'assistant', timestamp: '2026-11-25 12:00',
+        content: '<think>原始思考</think>原始正文', image_description: '图片描述' };
+    h.contact.history.push(msg);
+    await h.XiShi.collect(h.contact, msg);
+    await h.XiShi.update(h.STATE.xiShiRecords[0].id);
+    const before = structuredClone(h.STATE.xiShiRecords[0]);
+    const text = JSON.stringify(h.XiShi.exportBackup(h.contact));
+    h.contact.name = '新名字';
+    h.STATE.xiShiRecords = [];
+    assert.equal(await importText(h, text), true);
+    const restored = h.STATE.xiShiRecords[0];
+    for (const key of Object.keys(before)) assert.equal(restored[key], before[key], key);
+    assert.match(h.dialogs.at(-1), /文件中的角色名为【<角色>】/);
+    assert.match(h.dialogs.at(-1), /【新名字】/);
+    assert.deepEqual(h.data.get(h.CONFIG.XI_SHI_KEY), structuredClone(h.STATE.xiShiRecords));
+    await h.Storage.load();
+    assert.equal(await h.XiShi.collect(h.STATE.contacts[0], h.STATE.contacts[0].history[0]), false);
+});
+
+test('旧 JSON 部分损坏仍恢复有效条目，拆分思考和图片描述，保持文件顺序并报告问题', async () => {
+    const h = harness();
+    const rows = [ { role: 'assistant', context: '第一条\n\n【思考过程】\n思考\n\n【图片描述】\n描述' },
+        null, { role: 'system', context: '不应导入' }, { role: 'user', context: 123 },
+        { role: 'user', context: '第二条' } ];
+    assert.equal(await importText(h, '\uFEFF' + JSON.stringify(rows)), true);
+    const restored = h.XiShi.sorted();
+    assert.deepEqual(Array.from(restored, record => record.text), ['第一条', '第二条']);
+    assert.equal(h.XiShi.content(restored[0]).thought, '思考');
+    assert.equal(restored[0].imageDescription, '描述');
+    assert.equal(restored[0].messageTime, '时间未知');
+    assert.equal(restored[0].starredAt, 0);
+    assert.match(h.dialogs[0], /3 处内容无法导入/);
+    assert.match(h.alerts.at(-1), /导入 2 条夕拾/);
+    assert.match(h.get('xi-shi-import-report').textContent, /第 2 条/);
+});
+
+test('跨角色恢复不碰其他角色与聊天记录，文件 ID 冲突会重建，不关联目标聊天同名消息', async () => {
+    const h = harness();
+    const other = { id: 'occupied', contactId: 'b', role: 'user', text: '另一角色' };
+    h.STATE.xiShiRecords = [other, { id: 'old', contactId: 'a', text: '被覆盖的收藏' }];
+    h.contact.history = [{ messageId: 'same', timestamp: '2026-12-01 12:00', content: '不应关联' }];
+    const history = JSON.stringify(h.contact.history);
+    const backup = { format: 'telewindy-xi-shi', version: 1, contact: { id: 'foreign', name: '旧名字' }, records: [
+        { id: 'occupied', role: 'assistant', text: '跨角色记录', source: 'history', sourceMessageId: 'same', sourceOrder: 3 },
+        { id: 'occupied', role: 'user', text: '第二条' },
+        { role: 'assistant', text: '坏字段', starredAt: -1 },
+        { role: 'assistant', text: '坏字段', imageDescription: {} }
+    ] };
+    assert.equal(await importText(h, JSON.stringify(backup)), true);
+    assert.equal(h.STATE.xiShiRecords[0], other);
+    const records = h.XiShi.records();
+    assert.equal(new Set(h.STATE.xiShiRecords.map(record => record.id)).size, 3);
+    assert.equal(records[0].source, 'import');
+    assert.equal(h.XiShi.chronology(records[0]).time, 0);
+    assert.equal(records[0].sourceMessageId, 'same');
+    assert.equal(JSON.stringify(h.contact.history), history);
+    assert.match(h.alerts.at(-1), /2 处内容无法导入/);
+});
+
+test('纯文本兼容改名前角色名、换行/BOM、代码围栏和多行内容', async () => {
+    const h = harness();
+    h.contact.name = '新名字';
+    const text = '\uFEFF我：\r\n第一条\r\n\r\n旧名字：\r\n多行\r\n正文\r\n```text\r\n其他人：\r\n只是代码\r\n```\r\n\r\n【思考过程】\r\n思考';
+    assert.equal(await importText(h, text, 'txt'), true);
+    assert.equal(h.XiShi.records().length, 2);
+    assert.match(h.XiShi.records()[1].text, /其他人：\n只是代码/);
+    assert.equal(h.XiShi.records()[1].thought, '思考');
+    assert.match(h.dialogs[0], /文件中的角色名为【旧名字】/);
+    assert.deepEqual(Array.from(h.XiShi.sorted(), record => record.role), ['user', 'assistant']);
+});
+
+test('纯文本有多个陌生角色及缺少标签时保留“我”，逐项报告跳过原因；可识别当前角色则保留', async () => {
+    const h = harness();
+    const text = '没有说话人的残片\n\n我：\n保留用户内容\n\n陌生甲：\n跳过甲\n\n陌生乙：\n跳过乙';
+    assert.equal(await importText(h, text, 'txt'), true);
+    assert.deepEqual(Array.from(h.XiShi.records(), record => record.text), ['保留用户内容']);
+    assert.match(h.alerts.at(-1), /3 处内容无法导入/);
+    assert.match(h.get('xi-shi-import-report').textContent, /缺少说话人/);
+    assert.match(h.get('xi-shi-import-report').textContent, /陌生甲/);
+    assert.equal(await importText(h, text + `\n\n${h.contact.name}：\n保留角色内容`, 'txt'), true);
+    assert.deepEqual(Array.from(h.XiShi.records(), record => record.text), ['保留用户内容', '保留角色内容']);
+});
+
+test('取消确认、格式错误、未知版本、空文件与全坏记录均不覆盖现有夕拾', async () => {
+    const h = harness();
+    const original = [{ id: 'original', contactId: 'a', text: '原内容', role: 'user' }];
+    h.STATE.xiShiRecords = original;
+    h.accept(false);
+    assert.equal(await importText(h, '[{"role":"user","context":"新内容"}]'), false);
+    h.accept(true);
+    for (const text of ['{', '{}', '[]', '[null]', '{"format":"telewindy-xi-shi","version":2,"records":[]}']) {
+        assert.equal(await importText(h, text), false);
+        assert.equal(h.STATE.xiShiRecords, original);
+        assert.equal(h.data.has(h.CONFIG.XI_SHI_KEY), false);
+    }
+    assert.equal(await importText(h, '', 'txt'), false);
+    assert.equal(h.STATE.xiShiRecords, original);
+    assert.equal(h.XiShi.importing, false);
+});
+
+test('导入保存失败保留内存和已存数据，解除忙碌状态后可以重选重试', async () => {
+    const h = harness();
+    const original = [{ id: 'original', contactId: 'a', text: '原内容', role: 'user' }];
+    h.STATE.xiShiRecords = original;
+    await h.Storage.saveXiShi(original);
+    h.fail(true);
+    const file = '[{"role":"user","context":"新内容"}]';
+    assert.equal(await importText(h, file), false);
+    assert.equal(h.STATE.xiShiRecords, original);
+    assert.equal(h.data.get(h.CONFIG.XI_SHI_KEY)[0].text, '原内容');
+    assert.equal(h.XiShi.importing, false);
+    assert.equal(h.get('xi-shi-import-json').disabled, false);
+    assert.match(h.toasts.at(-1).text, /保存失败/);
+    assert.equal(h.alerts.length, 0);
+    h.fail(false);
+    assert.equal(await importText(h, file), true);
+    assert.equal(h.data.get(h.CONFIG.XI_SHI_KEY)[0].text, '新内容');
+});
+
+test('读取文件时切换角色仍覆盖选择时的目标，并拦截并发导入和已删除目标', async () => {
+    const h = harness();
+    h.STATE.contacts.push({ id: 'b', name: '另一个角色' });
+    let finish;
+    const task = h.XiShi.importFile({ text: () => new Promise(resolve => { finish = resolve; }) }, 'json', 'a');
+    h.XiShi.contactId = 'b';
+    assert.equal(await importText(h, '[{"role":"user","context":"并发"}]'), false);
+    finish('[{"role":"user","context":"给 a"}]');
+    assert.equal(await task, true);
+    assert.equal(h.XiShi.records('a')[0].text, '给 a');
+    assert.equal(h.XiShi.records('b').length, 0);
+    h.STATE.contacts = h.STATE.contacts.filter(contact => contact.id !== 'a');
+    assert.equal(await importText(h, '[{"role":"user","context":"已删除"}]'), false);
+    assert.match(h.alerts.at(-1), /目标角色已不存在/);
+});
+
+test('夕拾写库等待事务提交，put 成功后中止仍判为失败', async () => {
+    const h = harness();
+    const context = vm.createContext({ CONFIG: h.CONFIG, console });
+    vm.runInContext(fs.readFileSync('js/storage.js', 'utf8') + '\nglobalThis.DB = DB; globalThis.Storage = Storage;', context);
+    let request, transaction, closed = 0;
+    context.DB.open = async () => ({ close() { closed++; }, transaction() {
+        request = {};
+        transaction = { objectStore: () => ({ put: () => request }) };
+        return transaction;
+    } });
+    let settled = false;
+    const save = context.Storage.saveXiShi([]).then(() => { settled = true; });
+    await new Promise(setImmediate);
+    request.onsuccess();
+    await Promise.resolve();
+    assert.equal(settled, false);
+    transaction.oncomplete();
+    await save;
+    assert.equal(settled, true);
+    const failure = context.Storage.saveXiShi([]);
+    await new Promise(setImmediate);
+    request.onsuccess();
+    transaction.error = Error('模拟事务回滚');
+    transaction.onabort();
+    await assert.rejects(failure, /模拟事务回滚/);
+    assert.equal(closed, 2);
 });
