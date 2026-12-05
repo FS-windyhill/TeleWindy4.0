@@ -2,12 +2,13 @@
     --primary-color: #505050;
     --background-color: #ffffff;
     --text-color: #333;
-    /* --message-bg-user: #def9b0b8; */
-    --message-bg-user: hsl(var(--theme-color-h) clamp(0%, calc(var(--theme-color-s) * 0.97), 100%) var(--theme-color-l) / 0.55);
-    --message-bg-ai: #ffffffaa;
-    /* --message-border-user: #e1fdb99e; */
-    --message-border-user: hsl(var(--theme-color-h) clamp(0%, calc(var(--theme-color-s) * 0.9), 100%) clamp(0%, calc(var(--theme-color-l) * 1.2), 100%) / 0.88);
-    --message-border-ai: #fff;    
+    /* 气泡玻璃底色：User 跟随主题色；白天 AI 提高底色不透明度，保证深色文字清晰。 */
+    --message-bg-user: linear-gradient(160deg,
+        hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.86),
+        hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.62));
+    --message-bg-ai: linear-gradient(160deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.3));
+    --message-border-user: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.55);
+    --message-border-ai: rgba(255, 255, 255, 0.65);
     --border-radius: 15px;
     --box-shadow: 0 3px 3px rgba(0,0,0,0.08);
     --primary-btn-color: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.1);
@@ -485,7 +486,7 @@ body.dark-mode .chat-voice-button {
 
 /* ========= 3. 气泡收紧（文字更密集好看） ========= */
 .message-bubble {
-    border-radius: 13px;
+    border-radius: 20px; /* 统一圆角；背景、阴影和模糊仍由 User / AI 各自负责 */
     max-width: 100%;
 
     
@@ -544,22 +545,30 @@ body.dark-mode .chat-voice-button {
 
 .message-wrapper.user .message-bubble {
     background: var(--message-bg-user);
-    border: 1.2px solid var(--message-border-user);
-    padding: 7px 10px 7px 10px;        /* 原来12-18 → 9-14 */
+    border: 1px solid var(--message-border-user);
+    padding: 8px 10px;                /* 只调整气泡内部留白，不动消息行布局 */
     /* border-top-right-radius: 3px; */
     /* margin-right: 3px; */
     color: #fff;
+    /* 一层柔和外阴影 + 一层顶部高光；沿用 5px 模糊，避免叠加大范围模糊和动画。 */
+    box-shadow:
+        0 4px 12px hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.22),
+        inset 0 1px 0 rgba(255, 255, 255, 0.35);
     backdrop-filter: blur(5px);
     -webkit-backdrop-filter: blur(5px);
 }
 
 .message-wrapper.ai .message-bubble {
     background: var(--message-bg-ai);
-    border: 1.2px solid var(--message-border-ai);
-    color: #222;
-    padding: 7px 10px 7px 10px;         /* 原来12-18 → 9-14 */
+    border: 1px solid var(--message-border-ai);
+    color: #333;
+    padding: 8px 10px;                /* 与 User 保持一致的内部留白 */
     /* border-top-left-radius: 3px; */
     /* margin-left: 3px; */
+    /* 昼夜共用轻阴影；夜间只切换底色、边框和文字，纯图片仍由原规则去掉阴影。 */
+    box-shadow:
+        0 4px 12px rgba(0, 0, 0, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.80);
     backdrop-filter: blur(5px);
     -webkit-backdrop-filter: blur(5px);
 }
@@ -3058,10 +3067,13 @@ body.dark-mode {
     
     /* 将你的 night- 变量映射回标准变量名，这样原来的气泡样式就能自动变色 */
     --text-color: #ffffff; 
-    --message-bg-user: hsl(var(--theme-color-h) clamp(0%, calc(var(--theme-color-s) * 0.92), 100%) var(--theme-color-l) / 0.6);
-    --message-bg-ai: #3232329e;
-    --message-border-user: hsl(var(--theme-color-h) clamp(0%, calc(var(--theme-color-s) * 0.88), 100%) clamp(0%, calc(var(--theme-color-l) * 1.15), 100%) / 0.5);
-    --message-border-ai: rgba(125, 125, 125, 0.25);
+    /* User 暂时复制白天参数，保留夜间变量位置，后续可在这里单独调整。 */
+    --message-bg-user: linear-gradient(160deg,
+        hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.86),
+        hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.62));
+    --message-bg-ai: linear-gradient(160deg, rgba(85, 85, 85, 0.7), rgba(50, 50, 50, 0.7));
+    --message-border-user: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.55);
+    --message-border-ai: rgba(255, 255, 255, 0.14);
     
     --btn-color: #3a3a3a80;          /* 按钮深色背景 */
     --btn-border-color: #555555;   /* 按钮深色边框 */
@@ -3229,10 +3241,10 @@ body.dark-mode #contact-list-container {
 /* PART 5: 气泡字体颜色独立设置 (重点！) */
 /* ============================================== */
 
-/* 用户气泡：夜间模式下，气泡是亮绿色的，所以文字要用深色 (#232323) */
+/* 用户气泡：夜间沿用白天的白字和低强度模糊，保留独立规则便于后续调整。 */
 body.dark-mode .message-wrapper.user .message-bubble {
     color: #ffffff; 
-    /* 如果气泡内有链接，也要强制变黑，防止看不清 */
+    
     backdrop-filter: blur(5px);
     -webkit-backdrop-filter: blur(5px);
 }
@@ -3243,6 +3255,7 @@ body.dark-mode .message-wrapper.user .message-bubble a {
 /* AI 气泡：夜间模式下，气泡是深灰色的，所以文字要用白色 */
 body.dark-mode .message-wrapper.ai .message-bubble {
     color: #ffffff;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.3);
     backdrop-filter: blur(5px);
     -webkit-backdrop-filter: blur(5px);
 }
