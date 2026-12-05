@@ -3071,9 +3071,9 @@ body.dark-mode {
     --message-bg-user: linear-gradient(160deg,
         hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.86),
         hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.62));
-    --message-bg-ai: linear-gradient(160deg, rgba(85, 85, 85, 0.7), rgba(50, 50, 50, 0.7));
+    --message-bg-ai: linear-gradient(160deg, rgba(85, 85, 85, 0.6), rgba(50, 50, 50, 0.5));
     --message-border-user: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.55);
-    --message-border-ai: rgba(255, 255, 255, 0.14);
+    --message-border-ai: rgba(255, 255, 255, 0.05);
     
     --btn-color: #3a3a3a80;          /* 按钮深色背景 */
     --btn-border-color: #555555;   /* 按钮深色边框 */
