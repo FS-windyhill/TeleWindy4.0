@@ -3091,7 +3091,7 @@ body.dark-mode:where(:not(.custom-mode)) {
     --message-bg-user: linear-gradient(160deg,
         hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.86),
         hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.62));
-    --message-bg-ai: linear-gradient(160deg, rgba(90, 90, 90, 0.6), rgba(60, 60, 60, 0.3));
+    --message-bg-ai: linear-gradient(160deg, rgba(60, 60, 60, 0.5), rgba(35, 35, 35, 0.3));
     --message-border-user: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.55);
     --message-border-ai: rgba(125, 125, 125, 0.25);
 }
