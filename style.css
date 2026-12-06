@@ -559,13 +559,13 @@ body.dark-mode .chat-voice-button {
     padding: 8px 10px;                /* 只调整气泡内部留白，不动消息行布局 */
     /* border-top-right-radius: 3px; */
     /* margin-right: 3px; */
-    color: #fff;
+    color: #f2f3f5;
     /* 一层柔和外阴影 + 一层顶部高光；沿用 5px 模糊，避免叠加大范围模糊和动画。 */
     box-shadow:
         0 4px 12px hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.22),
         inset 0 1px 0 rgba(255, 255, 255, 0.35);
-    backdrop-filter: blur(5px);
-    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
 }
 
 :where(body:not(.custom-mode)) .message-wrapper.ai .message-bubble {
@@ -579,8 +579,8 @@ body.dark-mode .chat-voice-button {
     box-shadow:
         0 4px 12px rgba(0, 0, 0, 0.08),
         inset 0 1px 0 rgba(255, 255, 255, 0.80);
-    backdrop-filter: blur(5px);
-    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
 }
 
 /* --- 新增：消息气泡入场动画 --- */
@@ -3091,7 +3091,7 @@ body.dark-mode:where(:not(.custom-mode)) {
     --message-bg-user: linear-gradient(160deg,
         hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.86),
         hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.62));
-    --message-bg-ai: linear-gradient(160deg, rgba(70, 70, 70, 0.5), rgba(50, 50, 50, 0.3));
+    --message-bg-ai: linear-gradient(160deg, rgba(55, 55, 55, 0.6), rgba(35, 35, 35, 0.5));
     --message-border-user: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.55);
     --message-border-ai: rgba(125, 125, 125, 0.25);
 }
@@ -3257,10 +3257,10 @@ body.dark-mode #contact-list-container {
 
 /* 用户气泡：夜间沿用白天的白字和低强度模糊，保留独立规则便于后续调整。 */
 body.dark-mode:where(:not(.custom-mode)) .message-wrapper.user .message-bubble {
-    color: #ffffff; 
+    color: #f2f3f5; 
     
-    backdrop-filter: blur(5px);
-    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
 }
 body.dark-mode:where(:not(.custom-mode)) .message-wrapper.user .message-bubble a {
     color: #0044cc; /* 链接用深蓝色，对比度更高 */
@@ -3268,10 +3268,10 @@ body.dark-mode:where(:not(.custom-mode)) .message-wrapper.user .message-bubble a
 
 /* AI 气泡：夜间模式下，气泡是深灰色的，所以文字要用白色 */
 body.dark-mode:where(:not(.custom-mode)) .message-wrapper.ai .message-bubble {
-    color: #ffffff;
+    color: #f2f3f5;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-    backdrop-filter: blur(5px);
-    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
 }
 body.dark-mode:where(:not(.custom-mode)) .message-wrapper.ai .message-bubble a {
     color: #8ab4f8; /* 链接用浅蓝色 */
