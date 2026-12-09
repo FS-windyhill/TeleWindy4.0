@@ -29,7 +29,8 @@ test('用量胶囊只展示一张指标卡片，模型与 reroll 各有环形图
     stats.mode = 'count';
     stats.workerNotice = 'Worker 用量暂不可读（连接或跨域限制）；本地统计已正常显示。';
     await stats.render();
-    assert.match(root.innerHTML, /<div class="usage-week">[\s\S]*?<p class="usage-hint">仅统计本功能启用后的调用。[\s\S]*?<p class="usage-hint">Worker 用量暂不可读（连接或跨域限制）；本地统计已正常显示。<\/p><\/section><section class="usage-card usage-metric-card">/);
+    assert.match(root.innerHTML, /<div class="usage-week">[\s\S]*?<p class="usage-hint">仅统计本功能启用后的调用。[\s\S]*?<p class="usage-hint">Worker 用量暂不可读（连接或跨域限制）；本地统计已正常显示。<\/p><\/section><section class="usage-card usage-duration-card">/);
+    assert.match(root.innerHTML, /id="usage-duration">0 分钟<\/strong><\/p><\/section><section class="usage-card usage-metric-card">/);
     assert.equal((root.innerHTML.match(/class="usage-card usage-metric-card"/g) || []).length, 1);
     assert.equal((root.innerHTML.match(/data-metric=/g) || []).length, 3);
     assert.match(root.innerHTML, /<section class="usage-card usage-metric-card"><h2>输入 token<\/h2><div class="usage-metric-tabs[^\"]*" role="tablist"[^>]*>/);
@@ -44,6 +45,22 @@ test('用量胶囊只展示一张指标卡片，模型与 reroll 各有环形图
     assert.equal(stats.metric, 'output');
     assert.match(root.innerHTML, /(?:今日|当日)总计：<strong>100<\/strong> tokens/);
     assert.equal((root.innerHTML.match(/class="usage-card usage-metric-card"/g) || []).length, 1);
+});
+
+test('时长卡读取真实每日累计并跟随日期切换，无 API 请求时也可展示', async () => {
+    const root = { innerHTML: '', querySelector: () => ({}) };
+    const context = {
+        DB: { get: async key => key === 'TW_USAGE_V2:duration:2026-12-09' ? 5160000 : key.startsWith('TW_USAGE_V2:duration:') ? 0 : {} },
+        document: { addEventListener() {}, getElementById: id => id === 'usage-body' ? root : null }, console
+    };
+    vm.runInNewContext(`${fs.readFileSync('js/frontend-usage.js', 'utf8')}\n${fs.readFileSync('js/usage-stats.js', 'utf8')}\nglobalThis.stats = UsageStats;`, context);
+    context.stats.selected = '2026-12-09';
+    await context.stats.render();
+    assert.match(root.innerHTML, /id="usage-duration">1 小时 26 分钟<\/strong>/);
+    assert.match(root.innerHTML, /总计：<strong>0<\/strong> tokens/);
+    context.stats.selected = '2026-12-08';
+    await context.stats.render();
+    assert.match(root.innerHTML, /id="usage-duration">0 分钟<\/strong>/);
 });
 
 test('缓存命中按 token 加权，按量费用区分普通与缓存输入，逐条写入不改旧日账本', async () => {

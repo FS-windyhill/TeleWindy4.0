@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('script.js', 'utf8');
 const method = name => {
-    const start = source.indexOf(`    ${name}(`);
+    const plain = source.indexOf(`    ${name}(`);
+    const start = plain >= 0 ? plain : source.indexOf(`    async ${name}(`);
     assert.ok(start >= 0, name);
     return source.slice(start, source.indexOf('\n    },', start) + 7);
 };
@@ -59,7 +60,7 @@ function harness() {
         for (const [key, value] of entries) data.set(key, structuredClone(value));
     };
     const methods = ['escapeHtml', 'getInlineSearch', 'setInlineSearchStatus', 'createSearchPattern', 'matchesSearch',
-        'highlightSearchText', 'renderSearchableText', 'buildSearchResultPreview', 'handleMessageAction', 'handleOfflineMessageAction'];
+        'highlightSearchText', 'renderSearchableText', 'buildSearchResultPreview', 'handleMessageAction', 'handleOfflineMessageAction', 'handleBatchCollect'];
     vm.runInContext(`globalThis.App = ({${methods.map(method).join('\n')}});`, context);
     context.App.renderHeartNoteAvatar = () => '<img>';
     // ★ Markdown 渲染器已有聊天侧覆盖；这里只隔离渲染依赖，验证夕拾的拆分和交互。
@@ -307,7 +308,7 @@ test('展开后点模块任意非标题区域收起，summary 保留原生行为
 });
 
 // ★ 收藏顺序故意与消息顺序相反，星标顺序也反过来，避免只靠列表插入顺序碰巧通过。
-test('消息实际时间决定排序，置顶内部也按消息时间倒序，同条消息的气泡按原文倒序', async () => {
+test('同次选择按原消息合并且正文按原顺序排列，星标和时间排序不变', async () => {
     const h = harness();
     const older = { messageId: 'older', role: 'assistant', timestamp: '2026-11-20 10:00', content: '旧消息' };
     const newer = { messageId: 'newer', role: 'assistant', timestamp: '2026-11-24 10:00', content: '新消息第一段\n\n新消息第二段' };
@@ -315,16 +316,17 @@ test('消息实际时间决定排序，置顶内部也按消息时间倒序，�
     const firstKey = h.ChatBubbles.keyAt(newer, 0), secondKey = h.ChatBubbles.keyAt(newer, 1);
     await h.XiShi.collectMany(h.contact, [{ message: newer, key: secondKey }, { message: newer, key: firstKey }]);
     h.clock(9000); await h.XiShi.collect(h.contact, older);
-    const [second, first, old] = h.STATE.xiShiRecords;
-    assert.deepEqual(Array.from(h.XiShi.sorted(), r => r.id), [second.id, first.id, old.id]);
-    h.clock(10000); await h.XiShi.update(second.id);
+    const [combined, old] = h.STATE.xiShiRecords;
+    assert.equal(combined.text, '新消息第一段\n\n新消息第二段');
+    assert.deepEqual(Array.from(h.XiShi.sorted(), r => r.id), [combined.id, old.id]);
+    h.clock(10000); await h.XiShi.update(combined.id);
     h.clock(11000); await h.XiShi.update(old.id);
-    assert.deepEqual(Array.from(h.XiShi.sorted(), r => r.id), [second.id, old.id, first.id]);
+    assert.deepEqual(Array.from(h.XiShi.sorted(), r => r.id), [combined.id, old.id]);
     h.contact.history = [];
-    assert.deepEqual(Array.from(h.XiShi.sorted(), r => r.id), [second.id, old.id, first.id]);
+    assert.deepEqual(Array.from(h.XiShi.sorted(), r => r.id), [combined.id, old.id]);
 });
 
-test('文字、图片描述和思考气泡分别快照，单气泡去重不排斥整组收藏，原图不进入快照', async () => {
+test('选中文字、图片描述和思考合在同一快照，完全相同选择去重且不排斥整组收藏', async () => {
     const h = harness();
     const message = { messageId: 'all', role: 'assistant', content: '<think>思考内容</think>第一段\n\n第二段',
         timestamp: '2026-11-24 10:00', images: ['data:image/png;base64,aaa'], image_description: '图片内容' };
@@ -332,18 +334,17 @@ test('文字、图片描述和思考气泡分别快照，单气泡去重不排�
     h.ChatBubbles.ensure(message);
     const keys = [message.bubbleIds[0], message.imageBubbleKey, message.thoughtBubbleKey];
     await h.XiShi.collectMany(h.contact, keys.map(key => ({ message, key })));
-    const [text, image, thought] = h.STATE.xiShiRecords;
-    assert.equal(text.text, '第一段'); assert.equal(Object.hasOwn(text, 'images'), false); assert.equal(text.imageDescription, '');
-    assert.equal(image.text, ''); assert.equal(Object.hasOwn(image, 'images'), false); assert.equal(image.imageDescription, '图片内容');
-    assert.equal(thought.text, '思考内容'); assert.equal(Object.hasOwn(thought, 'images'), false);
-    assert.equal(h.XiShi.content(thought).thought, '思考内容');
-    assert.equal(await h.XiShi.collectMany(h.contact, keys.map(key => ({ message, key }))), false);
-    assert.equal(h.STATE.xiShiRecords.length, 3);
+    const [combined] = h.STATE.xiShiRecords;
+    assert.equal(combined.text, '第一段'); assert.equal(Object.hasOwn(combined, 'images'), false);
+    assert.equal(combined.imageDescription, '图片内容');
+    assert.equal(h.XiShi.content(combined).thought, '思考内容');
+    assert.equal(await h.XiShi.collectMany(h.contact, [...keys].reverse().map(key => ({ message, key }))), false);
+    assert.equal(h.STATE.xiShiRecords.length, 1);
     await h.XiShi.collect(h.contact, message);
-    assert.equal(h.STATE.xiShiRecords.length, 4);
+    assert.equal(h.STATE.xiShiRecords.length, 2);
     h.ChatBubbles.edit(message, '改写'); message.images[0] = '改图';
-    assert.equal(text.text, '第一段'); assert.equal(Object.hasOwn(image, 'images'), false);
-    assert.equal(thought.text, '思考内容');
+    assert.equal(combined.text, '第一段'); assert.equal(Object.hasOwn(combined, 'images'), false);
+    assert.equal(combined.thought, '思考内容');
 });
 
 test('批量收藏失败全部不提交，重试不丢条目；已删除气泡和消息不收藏邻居', async () => {
@@ -355,11 +356,76 @@ test('批量收藏失败全部不提交，重试不丢条目；已删除气泡�
     assert.equal(await h.XiShi.collectMany(h.contact, targets), false);
     assert.equal(h.STATE.xiShiRecords.length, 0);
     h.fail(false); assert.equal(await h.XiShi.collectMany(h.contact, targets), true);
-    assert.equal(h.STATE.xiShiRecords.length, 2);
+    assert.equal(h.STATE.xiShiRecords.length, 1);
     h.ChatBubbles.deleteParts(message, [key]);
     assert.equal(await h.XiShi.collectMany(h.contact, [{ message, key }]), false);
     h.contact.history = [{ messageId: 'neighbor', content: '邻居' }];
     assert.equal(await h.XiShi.collectMany(h.contact, [{ message, key: other }]), false);
+    assert.equal(h.STATE.xiShiRecords.length, 1);
+});
+
+test('跨原消息分别成条，部分重叠和后续追加新建条目，旧单气泡收藏仍能去重', async () => {
+    const h = harness();
+    const a = { messageId: 'a', role: 'user', content: 'A\n\nB\n\nC' };
+    const b = { messageId: 'b', role: 'assistant', content: 'D\n\nE' };
+    h.contact.history.push(a, b);
+    const targets = (message, indices) => indices.map(index => ({ message, key: h.ChatBubbles.keyAt(message, index) }));
+    const first = [...targets(a, [1, 0, 0]), ...targets(b, [1, 0])];
+    await h.XiShi.collectMany(h.contact, first);
+    assert.deepEqual(Array.from(h.STATE.xiShiRecords, record => record.text), ['A\n\nB', 'D\n\nE']);
+    assert.equal(h.XiShi.hasCollectedTargets(h.contact, first, 'history'), true);
+    await h.XiShi.collectMany(h.contact, targets(a, [1, 2]));
+    await h.XiShi.collectMany(h.contact, targets(a, [2]));
+    assert.deepEqual(Array.from(h.STATE.xiShiRecords, record => record.text), ['A\n\nB', 'D\n\nE', 'B\n\nC', 'C']);
+    const single = h.STATE.xiShiRecords.at(-1);
+    delete single.sourceBubbleKeys; // ★ 模拟升级前已有的单气泡条目，不需要迁移旧数据。
+    assert.equal(await h.XiShi.collectMany(h.contact, targets(a, [2])), false);
+    assert.equal(await h.XiShi.collectMany(h.contact, first), false);
+});
+
+test('同组选择 JSON 往返保留去重标识，导入后不回读被修改的聊天正文', async () => {
+    const h = harness();
+    const message = { messageId: 'roundtrip', role: 'assistant', content: '<think>想法</think>A\n\nB\n\nC', image_description: '花' };
+    h.contact.history.push(message);
+    h.ChatBubbles.ensure(message);
+    const targets = [message.thoughtBubbleKey, message.bubbleIds[2], message.bubbleIds[0], message.imageBubbleKey].map(key => ({ message, key }));
+    await h.XiShi.collectMany(h.contact, targets);
+    const text = JSON.stringify(h.XiShi.exportBackup(h.contact));
+    h.STATE.xiShiRecords = [];
+    assert.equal(await importText(h, text), true);
+    const record = h.STATE.xiShiRecords[0];
+    assert.equal(record.text, 'A\n\nC');
+    assert.equal(record.thought, '想法');
+    assert.equal(record.imageDescription, '花');
+    assert.equal(await h.XiShi.collectMany(h.contact, targets), false);
+    h.ChatBubbles.edit(message, '新内容');
+    assert.equal(record.text, 'A\n\nC');
+    assert.equal(h.XiShi.sorted('想法').length, 1);
+    const bad = JSON.parse(text);
+    bad.records[0].sourceBubbleKeys = [123];
+    assert.equal(h.XiShi.parseJSONImport(JSON.stringify(bad)).records.length, 0);
+});
+
+test('真实多选入口在合并保存或完全重复时退出选择，失败则保留选择供重试', async () => {
+    const h = harness();
+    const message = { messageId: 'selection', role: 'user', content: 'A\n\nB\n\nC' };
+    h.contact.history.push(message);
+    let exits = 0;
+    h.App.exitSelectMode = () => { exits++; };
+    h.App.resolveSelectedBubble = (_contact, bubble) => bubble;
+    const select = indices => { h.STATE.selectedBubbles = new Set(indices.map(index => ({ message, msgIndex: 0,
+        key: h.ChatBubbles.keyAt(message, index), partIndex: index }))); };
+    select([1, 0]); await h.App.handleBatchCollect();
+    assert.equal(exits, 1);
+    assert.equal(h.STATE.xiShiRecords.length, 1);
+    select([0, 1]); await h.App.handleBatchCollect();
+    assert.equal(exits, 2);
+    assert.equal(h.STATE.xiShiRecords.length, 1);
+    select([2]); h.fail(true); await h.App.handleBatchCollect();
+    assert.equal(exits, 2);
+    assert.equal(h.STATE.selectedBubbles.size, 1);
+    h.fail(false); await h.App.handleBatchCollect();
+    assert.equal(exits, 3);
     assert.equal(h.STATE.xiShiRecords.length, 2);
 });
 

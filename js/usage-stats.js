@@ -224,7 +224,11 @@ const UsageStats = {
     },
     async render() {
         const selectedDate = this.selected;
-        const data = await this.read(selectedDate);
+        const [data, duration] = await Promise.all([
+            this.read(selectedDate),
+            typeof FrontendUsage === 'undefined' ? 0 : FrontendUsage.read(selectedDate).catch(() => null)
+        ]);
+        if (this.selected !== selectedDate) return;
         Object.assign(data.days[selectedDate], this.workerCache.get(selectedDate)?.rows || {});
         const groups = this.groups(data);
         const root = document.getElementById('usage-body');
@@ -262,6 +266,9 @@ const UsageStats = {
         const cacheUnknown = groups.reduce((sum, group) => sum + group.cacheUnknown, 0);
         // ★ 统计范围和 Worker 状态都跟随日期选择，统一收在日期卡片内。
         const dateCard = `<section class="usage-card"><div class="usage-date-header"><button data-shift="-7" aria-label="上一周">‹</button><input id="usage-date" type="date" value="${this.selected}" aria-label="统计日期"><button data-shift="7" aria-label="下一周">›</button><button data-today>今天</button></div><div class="usage-week">${week}</div><p class="usage-hint">仅统计本功能启用后的调用。${unknown} 次用量未知；${failed} 次请求失败。请求数包含实际发送的重试，失败是否收费以站点账单为准。</p>${this.workerNotice ? `<p class="usage-hint">${e(this.workerNotice)}</p>` : ''}</section>`;
+        // ★ 前台时长跟随所选日期，独立卡片置于用量指标上方；不受 API 调用次数影响。
+        const durationLabel = duration === null ? '暂不可读' : typeof FrontendUsage === 'undefined' ? '0 分钟' : FrontendUsage.format(duration);
+        const durationCard = `<section class="usage-card usage-duration-card"><h2>使用时长</h2><p class="usage-duration-value"><strong id="usage-duration">${e(durationLabel)}</strong></p></section>`;
         // ★ 指标切换和对应图表放在同一卡片内，位置与费用计算器的切换保持一致。
         const metricCard = `<section class="usage-card usage-metric-card"><h2>${label}</h2><div class="usage-metric-tabs usage-metric-${this.metric}" role="tablist" aria-label="用量指标">${metricTabs}</div><p>${totalLabel}：<strong>${n(total)}</strong> ${unit}</p>${this.donut(groups, field, 'metric', unit)}</section>`;
         const rerollCard = `<section class="usage-card"><h2>Reroll 比例</h2><p>当日 reroll：${n(rerolls)} / ${n(chats)} 次（${pct(rerolls, chats)}）</p>${this.donut(groups.filter(group => group.chat), 'reroll', 'reroll', '次', true)}<p class="usage-hint">仅计算聊天回答；图例显示该模型 reroll 请求 / 全部聊天请求。</p></section>`;
@@ -284,7 +291,7 @@ const UsageStats = {
         }).join('') || '<p>当天暂无用量</p>';
         // ★ 按量计费排在前面并作为默认项；按次计费切到右侧时滑块随之移动。
         const priceCard = `<section class="usage-card"><h2>费用计算器</h2><div class="usage-tabs ${this.mode === 'count' ? 'usage-count-mode' : ''}" role="tablist"><button role="tab" aria-selected="${this.mode === 'tokens'}" data-mode="tokens">按量计费</button><button role="tab" aria-selected="${this.mode === 'count'}" data-mode="count">按次计费</button></div><p class="usage-hint">按所选日期自动带入用量。请使用相同币种；两种计费模式分别估算，不叠加。</p><div id="usage-prices">${priceRows}</div><p id="usage-cost" aria-live="polite"></p><p class="usage-hint">缓存用量未知的输入暂按普通输入价估算；未上报的独立调用无法计入。实际账单以站点为准。</p></section>`;
-        root.innerHTML = `${dateCard}${metricCard}${rerollCard}${cacheCard}${priceCard}`;
+        root.innerHTML = `${dateCard}${durationCard}${metricCard}${rerollCard}${cacheCard}${priceCard}`;
         root.onclick = event => {
             const slice = event.target.closest('[data-usage-slice]');
             if (slice) {

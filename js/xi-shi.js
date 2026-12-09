@@ -1,6 +1,6 @@
 // =========================================
 // XI SHI (探索夕拾)
-// ★ 保存整组或单个气泡的独立快照；不引用聊天正文、不注入上下文，也不提供 Agent 操作入口。
+// ★ 保存整组或选中气泡的独立快照；不引用聊天正文、不注入上下文，也不提供 Agent 操作入口。
 // =========================================
 const XiShi = {
     contactId: null,
@@ -25,10 +25,10 @@ const XiShi = {
         return this.collectMany(contact, [{ message }], source);
     },
 
-    // ★ 批量收藏一次落盘，每个气泡单独成条；整组与单气泡使用不同身份，互不覆盖。
-    collectMany(contact, targets, source = 'history') {
+    // ★ 同次多选按原消息合并；正文只存一份，气泡 key 列表仅用于完全相同选择的去重。
+    prepareSnapshots(contact, targets, source) {
         let needsSave = false, omittedImage = false;
-        const snapshots = targets.flatMap(({ message, key }) => {
+        const parts = targets.flatMap(({ message, key }) => {
             if (!contact?.[source]?.includes(message)) return [];
             if (!message.messageId) { message.messageId = ChatBubbles.newKey(); needsSave = true; }
             let text = String(message.content || ''), imageDescription = String(message.image_description || '').trim();
@@ -62,6 +62,46 @@ const XiShi = {
             }
             return [snapshot];
         });
+        const groups = new Map(), snapshots = [];
+        parts.forEach(part => {
+            if (!part.sourceBubbleKey) { snapshots.push(part); return; }
+            const list = groups.get(part.sourceMessageId) || [];
+            if (!list.some(item => item.sourceBubbleKey === part.sourceBubbleKey)) list.push(part);
+            groups.set(part.sourceMessageId, list);
+        });
+        groups.forEach(list => {
+            list.sort((a, b) => a.bubbleOrder - b.bubbleOrder);
+            const first = list[0];
+            snapshots.push({ ...first,
+                sourceBubbleKey: list.length === 1 ? first.sourceBubbleKey : '',
+                sourceBubbleKeys: list.map(part => part.sourceBubbleKey).sort(),
+                bubbleType: list.length === 1 ? first.bubbleType : '',
+                text: list.filter(part => part.bubbleType === 'text').map(part => part.text).join('\n\n'),
+                thought: list.filter(part => part.bubbleType === 'thought').map(part => part.text).join('\n\n'),
+                imageDescription: list.filter(part => part.bubbleType === 'image').map(part => part.imageDescription).join('\n\n')
+            });
+        });
+        return { snapshots, needsSave, omittedImage };
+    },
+
+    // ★ 兼容旧单气泡收藏；整组、部分选择分别去重，重叠选择不会改写旧快照。
+    selectionKey(record) {
+        const keys = record.sourceBubbleKeys || (record.sourceBubbleKey ? [record.sourceBubbleKey] : []);
+        return JSON.stringify([...new Set(keys)].sort());
+    },
+
+    hasSnapshot(records, snapshot) {
+        return records.some(record => record.contactId === snapshot.contactId && record.source === snapshot.source
+            && record.sourceMessageId === snapshot.sourceMessageId && this.selectionKey(record) === this.selectionKey(snapshot));
+    },
+
+    hasCollectedTargets(contact, targets, source) {
+        const { snapshots } = this.prepareSnapshots(contact, targets, source);
+        return snapshots.length > 0 && snapshots.every(snapshot => this.hasSnapshot(this.records(contact.id), snapshot));
+    },
+
+    collectMany(contact, targets, source = 'history') {
+        const { snapshots, needsSave, omittedImage } = this.prepareSnapshots(contact, targets, source);
         if (!snapshots.length) {
             if (omittedImage) Toast.show('没有可收藏的文字或图片描述', { icon: 'warning' });
             return Promise.resolve(false);
@@ -72,9 +112,7 @@ const XiShi = {
             const next = Storage.prepareXiShiRecords(STATE.xiShiRecords || []);
             const previousCount = next.length;
             snapshots.forEach(snapshot => {
-                if (!next.some(record => record.contactId === contact.id && record.source === source
-                    && record.sourceMessageId === snapshot.sourceMessageId
-                    && (record.sourceBubbleKey || '') === snapshot.sourceBubbleKey)) next.push(snapshot);
+                if (!this.hasSnapshot(next, snapshot)) next.push(snapshot);
             });
             if (next.length === previousCount) {
                 Toast.show('已收藏到夕拾', { icon: 'xi-shi' });
@@ -230,6 +268,12 @@ const XiShi = {
                         messageTime: row.messageTime ?? '', messageTimeMs: row.messageTimeMs || 0,
                         collectedAt: row.collectedAt ?? Date.now(), starredAt: row.starredAt || 0 };
                     if (row.id) record.id = row.id;
+                    // ★ 新增的选择标识是轻量可选字段，旧 v1 备份无需迁移；导入后仍能准确去重。
+                    if (row.sourceBubbleKeys !== undefined) {
+                        if (!Array.isArray(row.sourceBubbleKeys) || !row.sourceBubbleKeys.length
+                            || row.sourceBubbleKeys.some(key => typeof key !== 'string' || !key)) throw new Error('气泡选择标识格式错误');
+                        record.sourceBubbleKeys = [...new Set(row.sourceBubbleKeys)].sort();
+                    }
                     if (row.thought !== undefined) record.thought = row.thought;
                 }
                 if (!Object.values(this.content(record)).some(value => value.trim())) throw new Error('内容为空');

@@ -6,6 +6,7 @@
 //   - DB.open(): 打开 IndexedDB
 //   - DB.get(key): 读取指定 key
 //   - DB.set(key, value): 写入指定 key
+//   - DB.addDurations(deltas): 同一事务内累加每日前台时长
 //   - DB.remove(key): 删除指定 key
 //   - DB.clear(): 清空当前 store
 //   - DB.exportAll(): 导出 store 内全部 key-value
@@ -73,6 +74,25 @@ const DB = {
                 cursor.continue();
             };
             req.onerror = () => reject(req.error);
+        });
+    },
+
+    // ★ 前台时长只提交增量；读与累加在同一事务内，多标签快速切换不会覆盖彼此的记录。
+    async addDurations(deltas) {
+        const db = await this.open();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(this.storeName, 'readwrite');
+            const store = tx.objectStore(this.storeName);
+            Object.entries(deltas).forEach(([key, delta]) => {
+                if (!Number.isFinite(delta) || delta <= 0) return;
+                const req = store.get(key);
+                req.onsuccess = () => {
+                    const previous = Number.isFinite(req.result) && req.result >= 0 ? req.result : 0;
+                    store.put(previous + delta, key);
+                };
+            });
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onabort = () => { db.close(); reject(tx.error || new Error('时长保存事务已取消')); };
         });
     },
 

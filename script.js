@@ -13993,7 +13993,7 @@ const App = {
 
 
 
-    // ★ 线上按气泡独立收藏，线下仍以整张卡片为单位；保存成功后再退出多选，失败保留选择供重试。
+    // ★ 线上同次多选按原消息合并收藏，线下仍以整张卡片为单位；失败保留选择供重试。
     async handleBatchCollect() {
         if (this._batchCollecting) return;
         const contact = STATE.contacts.find(item => item.id === STATE.currentContactId);
@@ -14009,8 +14009,7 @@ const App = {
         this._batchCollecting = true;
         try {
             const saved = await XiShi.collectMany(contact, targets, source);
-            const allSaved = targets.every(({ message, key }) => XiShi.records(contact.id).some(record => record.source === source
-                && record.sourceMessageId === String(message.messageId) && (record.sourceBubbleKey || '') === (key || '')));
+            const allSaved = XiShi.hasCollectedTargets(contact, targets, source);
             // ★ 用户保存时可能已切换聊天或重新进入多选，不关闭后来打开的选择栏。
             if ((saved || allSaved) && STATE.currentContactId === contact.id
                 && selected === (offline ? STATE.offlineSelectedIds : STATE.selectedBubbles)) {

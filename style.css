@@ -13450,6 +13450,13 @@ body.dark-mode .usage-card h2 {
     padding-left: 20px;
 }
 
+/* ★ 时长只强调累计数值，日夜主题沿用现有卡片皮肤。 */
+.usage-duration-card .usage-duration-value {
+    margin: 0;
+    font-size: 1.2rem;
+    font-variant-numeric: tabular-nums;
+}
+
 .usage-card li {
     padding: 7px 0;
     font-size: 0.95rem;
