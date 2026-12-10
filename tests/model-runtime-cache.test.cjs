@@ -116,7 +116,7 @@ for (const type of ['openai', 'claude', 'gemini']) {
                 content: [{ type: 'text', text: '回复' }], candidates: [{ content: { parts: [{ text: '回复' }] } }],
                 models: [{ name: 'models/model' }] });
         };
-        const context = vm.createContext({ ModelApi: runtime, URL, Date,
+        const context = vm.createContext({ ChatImages: require('../js/chat-images.js'), ModelApi: runtime, URL, Date,
             console: { log() {}, warn() {}, error() {} }, window: { location: { href: 'https://app.example/' } },
             fetch, UsageStats: { fetch } });
         const source = fs.readFileSync(require.resolve('../script.js'), 'utf8');

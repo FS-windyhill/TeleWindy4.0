@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 function harness() {
-    const context = vm.createContext({});
+    const context = vm.createContext({ ChatImages: require('../js/chat-images.js'),});
     vm.runInContext(fs.readFileSync('js/config.js', 'utf8') + '\nthis.CONFIG = CONFIG;', context);
     // ★ 群历史与回注单聊共用气泡可见性清洗，测试也加载实际依赖。
     for (const file of ['js/chat-bubbles.js', 'js/history-visibility.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);

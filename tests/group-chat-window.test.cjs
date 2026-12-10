@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 function harness(history) {
     const snapshots = [];
-    const context = vm.createContext({
+    const context = vm.createContext({ ChatImages: require('../js/chat-images.js'),
         structuredClone,
         console,
         AbortController,

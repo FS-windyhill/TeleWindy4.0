@@ -190,7 +190,7 @@ function harness() {
     const document = { getElementById(id) {
         return id === 'msg-template' ? template : id === 'msg-context-menu' ? menu : element();
     }, addEventListener() {}, removeEventListener() {}, createElement: element, querySelectorAll: () => [] };
-    const context = vm.createContext({ document, window: { innerWidth: 1000, innerHeight: 800, addEventListener() {}, removeEventListener() {} }, ChatBubbles, console, AbortController,
+    const context = vm.createContext({ ChatImages: require('../js/chat-images.js'), document, window: { innerWidth: 1000, innerHeight: 800, addEventListener() {}, removeEventListener() {} }, ChatBubbles, console, AbortController,
         CONFIG: { DEFAULT: { MOMENTS_SETTINGS: {}, USER_AVATAR: '🙂' } },
         Storage: { saveContacts: async () => {} }, navigator: { clipboard: { writeText: async () => {} } },
         ProactiveMessages: { makeId: () => 'new-user', onUserMessage: async () => {} },
@@ -255,7 +255,7 @@ test('新发送的用户文字和图片首次上屏就带真实身份，菜单�
     const contact = c.open({ role: 'assistant', messageId: 'previous', content: '晚安哦' });
     c.STATE.settings = { ...c.STATE.settings, API_URL: 'url', API_KEY: 'key', MODEL: 'model',
         IMAGE_API_MODE: 'separate', VISION_URL: 'vision' };
-    c.STATE.pendingImage = 'data:image/png;base64,image';
+    c.STATE.pendingImage = ['data:image/png;base64,image1', 'data:image/png;base64,image2', 'data:image/png;base64,image3'];
     c.UI.els.input = { value: '晚安\n\n月色', style: {} };
     c.UI.els.previewContainer = { style: {} };
     c.UI.touchContactPresence = () => {};
@@ -274,9 +274,10 @@ test('新发送的用户文字和图片首次上屏就带真实身份，菜单�
     c.App.handleSend();
     const sent = contact.history.at(-1);
     assert.equal(sent.messageId, 'new-user');
-    assert.equal(shown.length, 3);
+    assert.equal(sent.images.length, 3);
+    assert.equal(shown.length, 5);
     assert.deepEqual(shown.map(node => node.dataset.bubbleKey),
-        [ChatBubbles.keyAt(sent, 0), ChatBubbles.keyAt(sent, 1), sent.imageBubbleKey]);
+        [0, 1, 2, 3, 4].map(index => ChatBubbles.keyAt(sent, index)));
     assert.ok(shown.every(node => node.messageRef === sent && node.dataset.messageId === sent.messageId));
 
     c.STATE.selectedBubbles = new Set([shown[1], shown[2]]);
@@ -469,7 +470,7 @@ test('Storage.load 迁移旧数据并落库，saveContacts 后重新加载保持
         content: '[2026-10-23 22:00] A\n\nB', images: ['image'], hiddenIndices: [1, 2] },
     { role: 'user', content: '普通消息', bubbleIds: ['plain'],
         bubbleTextSnapshot: ['普通消息'], hiddenBubbleKeys: [] }] }]);
-    const storageContext = vm.createContext({ ChatBubbles, console,
+    const storageContext = vm.createContext({ ChatImages: require('../js/chat-images.js'), ChatBubbles, console,
         CONFIG: { STORAGE_KEY: 'contacts', SETTINGS_KEY: 'settings', DEFAULT: {
             PROACTIVE_MESSAGES: {}, MOMENTS_SETTINGS: {}
         } }, STATE: { contacts: [], momentsSettings: {} },
@@ -514,6 +515,57 @@ test('临时失败提示没有可操作气泡 key，也不借用真实消息身�
 });
 
 // ★ 历史过滤脚本与浏览器共用 ChatBubbles，而不是复制一份切分实现。
-const visibilityContext = vm.createContext({ ChatBubbles });
+const visibilityContext = vm.createContext({ ChatImages: require('../js/chat-images.js'), ChatBubbles });
 vm.runInContext(fs.readFileSync('js/history-visibility.js', 'utf8') + '\nthis.HistoryVisibility=HistoryVisibility;', visibilityContext);
 const HistoryVisibility = visibilityContext.HistoryVisibility;
+
+// ★ 用户实际操作链路：原图清理后，通过气泡多选菜单复制自己的描述。
+test('三图分别清理后仍有三个独立气泡，复制第二张只包含第二张描述', async () => {
+    const c = harness();
+    const message = { role: 'user', messageId: 'three-images', content: '', images: ['a', 'b', 'c'] };
+    c.open(message);
+    ChatBubbles.ensure(message);
+    ChatBubbles.setImageDescriptions(message, message.imageBubbleKeys.map((key, index) => ({ key, description: `第${index + 1}张的客观内容` })));
+    const keys = [...message.imageBubbleKeys];
+    require('../js/chat-images.js').prune([message, { images: ['d', 'e', 'f'] }]);
+    assert.equal(message.images, null);
+    assert.deepEqual(message.imageBubbleKeys, keys);
+    const parts = ChatBubbles.imageParts(message);
+    assert.equal(parts.length, 3);
+    assert.ok(parts.every(part => part.expired));
+    const second = c.bubble(message, 1);
+    c.STATE.selectedBubbles = new Set([second]);
+    let copied = '';
+    c.navigator.clipboard.writeText = async text => { copied = text; };
+    c.App.handleBatchCopy();
+    await Promise.resolve();
+    assert.equal(copied, '[图片描述: 第2张的客观内容]');
+});
+
+test('隐藏或删除单张图片不影响其他两张，迟到描述按 key 回填', () => {
+    const message = record('正文', { images: ['a', 'b', 'c'] });
+    ChatBubbles.ensure(message);
+    const [first, second, third] = message.imageBubbleKeys;
+    ChatBubbles.setImageDescriptions(message, [first, second, third].map((key, index) => ({ key, description: `内容${index + 1}` })));
+    ChatBubbles.setHidden(message, second, true);
+    const visible = HistoryVisibility.buildVisibleMessage(message);
+    assert.match(visible.content, /内容1/);
+    assert.match(visible.content, /内容3/);
+    assert.doesNotMatch(visible.content, /内容2/);
+    ChatBubbles.deleteParts(message, [first]);
+    ChatBubbles.setImageDescriptions(message, [{ key: first, description: '已删除图的迟到结果' }, { key: third, description: '第三张新描述' }]);
+    assert.equal(ChatBubbles.indexOf(message, second), 1);
+    assert.equal(ChatBubbles.indexOf(message, third), 2);
+    assert.equal(ChatBubbles.imageCopyText(message, 2), '[图片描述: 第三张新描述]');
+    assert.doesNotMatch(message.image_description, /已删除图/);
+    assert.deepEqual(message.images, ['b', 'c']);
+});
+
+test('旧版合并描述迁移后，隐藏任意一张都不会泄漏合并内容', () => {
+    const message = record('公开文字', { images: ['a', 'b', 'c'], image_description: '旧合并秘密内容' });
+    ChatBubbles.ensure(message);
+    assert.equal(message.imageBubbleKeys.length, 3);
+    ChatBubbles.setHidden(message, message.imageBubbleKeys[1], true);
+    assert.doesNotMatch(HistoryVisibility.buildVisibleMessage(message).content, /旧合并秘密内容/);
+    assert.match(ChatBubbles.imageCopyText(message, 1), /旧版多图合并描述/);
+});

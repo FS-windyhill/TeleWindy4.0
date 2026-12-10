@@ -59,7 +59,7 @@ const CONFIG = {
     MOMENTS_PAGE_SIZE: 15, // 心迹分页数
     GIST_ID_KEY: 'telewindy-gist-id',
     // ★ 与 backend/worker.js 的公开版本对应；Worker 发布新功能时两处一起递增。
-    WORKER_VERSION: '2026.11.29.4',
+    WORKER_VERSION: '2026.12.10.2',
 
     MOMENTS_INJECT_COUNT: 2, // 用户动态对可见角色的聊天注入轮次
     CHARACTER_MOMENT_INJECT_COUNT: 2, // 角色自己的动态对作者本人的聊天注入轮次
@@ -180,7 +180,7 @@ const CONFIG = {
         VISION_API_TYPE: 'auto', // ★ 视觉预设独立选择协议，不跟随文字接口类型。
         VISION_KEY: '',
         VISION_MODEL: 'Qwen/Qwen3-VL-30B-A3B-Instruct',
-        VISION_PROMPT: '请详细地描述这张图片的内容。不要发表评论，只需客观描述。',
+        VISION_PROMPT: '请详细地描述这张图片的内容。不要发表评论，只需客观描述。如果有多张图片，也请只输出图片的客观内容，不要追加评论和总结。',
     },
 
     SYSTEM_PROMPT: `- 请你完全成为接下来描述的角色，参考下面的指令生成回复。

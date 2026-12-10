@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 function setup() {
     const saves = [];
-    const context = vm.createContext({ structuredClone, console, AbortController,
+    const context = vm.createContext({ ChatImages: require('../js/chat-images.js'), structuredClone, console, AbortController,
         STATE: { contacts: [{ id: 1, name: '甲' }, { id: 'b', name: '乙' }], settings: {} },
         UI: { renderContacts() {} }, Toast: { show() {} },
         Storage: { async saveSettings() {} },
@@ -94,4 +94,15 @@ test('角色与群聊按同一顺序移动并保存，数字 ID 与同名群 ID 
     h.context.Storage.saveSettings = async () => { throw Error('模拟保存失败'); };
     await app.moveContactInList('g', 'down', 'group');
     assert.deepEqual(Array.from(app.getContactListEntries(), item => item.key), saved);
+});
+
+test('旧整条隐藏的纯文字消息仍能取消某个气泡的隐藏', async () => {
+    const h = setup();
+    h.chat.find('g').history[1].isHidden = true;
+    const first = h.target(0);
+    assert.equal(await h.chat.changeBubbles([first], 'toggle-hidden', false), true);
+    const message = h.chat.find('g').history[1];
+    assert.equal(message.isHidden, false);
+    assert.equal(h.bubbles.isHidden(message, first.key), false);
+    assert.equal(h.bubbles.isHidden(message, message.bubbleIds[1]), true);
 });

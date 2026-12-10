@@ -65,19 +65,17 @@ const HistoryVisibility = {
         // ★ 主动消息的时间前缀属于可见正文元数据；隐藏全部正文时也不能单独留下前缀。
         if (content && msg.proactiveSource) content = ChatBubbles.parse(msg).prefix + content;
 
-        if (includeImageDescription && msg.image_description) {
-            // ★ 图片描述使用图片气泡自己的 key；文字数量变化也不能让隐藏描述泄漏。
-            if (!hiddenKeys.has(msg.imageBubbleKey)) {
-                const imageText = `[System Info: 对方发送了一张图片，图片内容描述: ${msg.image_description}]`;
+        // ★ 每张图单独过滤：隐藏第二张不能泄漏它的描述，也不能把它的原图带回请求。
+        const visibleImages = ChatBubbles.visibleImages(msg);
+        if (includeImageDescription) {
+            for (const part of visibleImages) {
+                if (!part.description) continue;
+                const imageText = `[System Info: 对方发送了一张图片，图片内容描述: ${part.description}]`;
                 content = content ? `${content}\n\n${imageText}` : imageText;
             }
         }
-
-        // ★ 本轮尚未识图的纯图片也要占住自己的 user 位置；隐藏图片不能借占位重新进入上下文。
         if (!content && options.preserveImagePlaceholder === true && msg.role === 'user'
-            && msg.images?.length && !hiddenKeys.has(msg.imageBubbleKey)) {
-            content = '[用户发送了一张图片]';
-        }
+            && visibleImages.some(part => part.src)) content = '[用户发送了一张图片]';
         // ★ 描述和占位组装完成后再加时间，纯图片与文字消息使用同一个发送时间。
         if (preserveTimestamp && msg.role === 'user' && content) {
             content = (normalized.timestampPart || (msg.timestamp ? `[${msg.timestamp}] ` : '')) + content;

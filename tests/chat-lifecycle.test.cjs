@@ -31,7 +31,7 @@ function harness() {
         async deleteChatJob() { events.push('delete'); }, forgetPendingJob() { events.push('forget'); },
         updateAsyncBackendLogWithVision() {}, rememberResumedAsyncJobResult() {}, asyncJobLogId: id => id,
         isAsyncBackendRecoverablePollError: () => false };
-    const context = vm.createContext({ STATE: state, UI, Storage, API, AbortController,
+    const context = vm.createContext({ ChatImages: require('../js/chat-images.js'), STATE: state, UI, Storage, API, AbortController,
         CONFIG: { SYSTEM_PROMPT: '' }, window: { innerWidth: 400 }, console: { log() {}, info() {}, warn() {}, error() {} },
         confirm: () => true, formatTimestamp: () => '2026-11-14 12:00',
         ProactiveMessages: { makeId: prefix => prefix + ++serial, async onAssistantMessage() {} },
@@ -193,7 +193,7 @@ test('停止独立识图后保留原图，重试会识图且不会被旧描述�
     const vision = deferred();
     let count = 0;
     h.API.analyzeImage = (input, { signal }) => {
-        assert.equal(input, image);
+        assert.deepEqual(Array.from(input), [image]);
         vision.signal = signal;
         return ++count === 1 ? vision.promise : Promise.resolve('新描述');
     };

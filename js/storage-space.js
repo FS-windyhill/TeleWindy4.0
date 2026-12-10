@@ -243,7 +243,7 @@ const StorageSpace = {
                     ...contact,
                     history: (contact.history || []).map(message => {
                         if (!Array.isArray(message.images) || !message.images.length) return message;
-                        return { ...message, images: null, isImageExpired: true };
+                        return { ...message, imageSlotCount: Math.max(message.imageSlotCount || 0, message.images.length), images: null, isImageExpired: true };
                     })
                 };
             });

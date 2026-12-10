@@ -5357,20 +5357,9 @@ body.dark-mode #group-chat-upload {
     padding: 6px;
     border-radius: 8px;
     border: 1px solid #a8a8a8;
-    box-shadow: 0 -2px 10px rgba(0,0,0,0.1);
+
     z-index: 100;
 }
-
-/* 预览图本身的大小限制 */
-#image-preview-img,
-#group-chat-preview-img {
-    display: block;
-    max-height: 80px; /* 预览图小一点，不要挡视线 */
-    max-width: 100px;
-    border-radius: 4px;
-    object-fit: cover;
-}
-
 
 /* ==================== 图片过期占位符 ==================== */
 .expired-image-placeholder {
@@ -5630,23 +5619,6 @@ body.dark-mode .contact-add-menu { background: rgba(60, 60, 60, .95); color: #ee
 }
 
 #group-chat-reroll:disabled { opacity: .5; cursor: default; }
-.group-chat-preview-frame { position: relative; }
-#group-chat-clear-image {
-    position: absolute;
-    top: -8px;
-    right: -8px;
-    display: grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: red;
-    color: white;
-    cursor: pointer;
-}
-
 /* ★ 群弹窗复用角色弹窗的视觉布局，使用独立选择器以便分别调整。 */
 .group-modal-overlay {
     position: fixed;
@@ -14606,3 +14578,31 @@ body.dark-mode .phone-history-empty-card {
 #view-xi-shi-detail .chat-separator { margin: 14px auto; }
 :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .table-container { max-width: 100%; overflow-x: auto; }
 #view-xi-shi-detail .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+
+/* ★ 私聊 / 群聊共用多图预览：每张独立移除，小屏允许横向滚动。 */
+.chat-images-preview { gap: 12px; align-items: center; overflow-x: auto; padding: 10px; }
+.chat-images-preview-frame { position: relative; flex: 0 0 70px; }
+.chat-images-preview-frame img { width: 70px; height: 70px; object-fit: cover; border-radius: 8px; }
+.chat-images-preview-frame button { position: absolute; top: 0; right: 0; width: 24px; height: 24px; border: 0; border-radius: 50%; background: #b42318; color: white; cursor: pointer; }
+.chat-image-gallery { display: flex; flex-direction: column; gap: 6px; }
+.chat-image-gallery .chat-message-image { max-width: 100%; }
+
+.chat-images-preview { max-width: calc(100vw - 40px); box-sizing: border-box; }
+
+.chat-images-count { flex: 0 0 auto; color: #555; font-size: 12px; }
+
+/* ★ 发图预览采用半透明玻璃底；夜间跟随已有 dark-mode，图片本身保持原色。 */
+#image-preview-container,
+#group-chat-image-preview {
+    background: rgba(255, 255, 255, .64);
+    border: 1px solid rgba(255, 255, 255, .58);
+
+}
+body.dark-mode #image-preview-container,
+body.dark-mode #group-chat-image-preview {
+    background: rgba(35, 35, 35, .72);
+    border-color: rgba(235, 235, 235, .24);
+}
+body.dark-mode .chat-images-count { color: #d7e3fa; }
+body.dark-mode .chat-images-preview-frame button { background: rgba(65, 78, 105, .9); color: #f1f5ff; }
+.chat-images-preview-frame button:focus-visible { outline: 2px solid var(--primary-btn-text); outline-offset: 2px; }

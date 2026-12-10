@@ -6,8 +6,8 @@ const workerSource = await readFile(new URL('../backend/worker.js', import.meta.
 // ★ 共享协议本体保持一致，Node 专用导出不能进入 ES module 的 Worker。
 const modelSource = (await readFile(new URL('../js/model-api.js', import.meta.url), 'utf8')).trim()
     .replace(/\nif \(typeof module[^\n]+$/, '').trimEnd();
-const { ModelApi, fetchChatCompletion, sanitizeVisionPayload, sanitizeAgentPayload, sanitizeProactiveCapsule } = await import(
-    `data:text/javascript;base64,${Buffer.from(workerSource + '\nexport { ModelApi, fetchChatCompletion, sanitizeVisionPayload, sanitizeAgentPayload, sanitizeProactiveCapsule };').toString('base64')}`
+const { ModelApi, fetchChatCompletion, sanitizeVisionPayload, sanitizeAgentPayload, sanitizeProactiveCapsule, analyzeVisionImage } = await import(
+    `data:text/javascript;base64,${Buffer.from(workerSource + '\nexport { ModelApi, fetchChatCompletion, sanitizeVisionPayload, sanitizeAgentPayload, sanitizeProactiveCapsule, analyzeVisionImage };').toString('base64')}`
 );
 
 test('Worker 不在全局缓存不同任务的运行配置', () => {
@@ -53,3 +53,37 @@ test('识图、Agent 和主动消息持久化时保留显式接口类型', () =>
     assert.equal(sanitizeAgentPayload({ todo_manager: { enabled: true, api_type: 'claude' } }, 'client_key').todoManager.apiType, 'claude');
     assert.equal(sanitizeProactiveCapsule({ apiType: 'gemini' }).apiType, 'gemini');
 });
+
+// ★ 后台独立识图也必须完整保留三张图，且继续兼容旧单图请求。
+test('Worker 多图视觉载荷校验与旧单图兼容', () => {
+    const picture = 'data:image/png;base64,YQ==';
+    const base = { url: 'https://vision.example', model: 'vision', image: picture };
+    assert.equal(sanitizeVisionPayload(base).image, picture);
+    assert.deepEqual(sanitizeVisionPayload({ ...base, image: [picture, picture, picture] }).image, [picture, picture, picture]);
+    assert.throws(() => sanitizeVisionPayload({ ...base, image: [picture, picture, picture, picture] }), /invalid_vision_images/);
+});
+for (const apiType of ['openai', 'claude', 'gemini']) {
+    test(`Worker ${apiType} 独立识图逐张请求并保留三份描述`, async () => {
+        const original = globalThis.fetch;
+        const captured = [];
+        globalThis.fetch = async (_url, options) => {
+            captured.push(JSON.parse(options.body));
+            return Response.json({ choices: [{ message: { content: '三图描述' } }],
+                content: [{ type: 'text', text: '三图描述' }], candidates: [{ content: { parts: [{ text: '三图描述' }] } }] });
+        };
+        try {
+            const vision = sanitizeVisionPayload({ url: 'https://vision.example', model: 'vision', key: 'test-key', api_type: apiType,
+                image: ['YQ==', 'Yg==', 'Yw=='].map(data => 'data:image/png;base64,' + data), image_keys: ['first', 'second', 'third'] });
+            const result = await analyzeVisionImage(vision, {});
+            assert.deepEqual(JSON.parse(result.description), ['first', 'second', 'third'].map(key => ({ key, description: '三图描述' })));
+            let count = 0;
+            const walk = value => {
+                if (!value || typeof value !== 'object') return;
+                if (value.type === 'image_url' || value.type === 'image' || value.inlineData) count++;
+                Object.values(value).forEach(walk);
+            };
+            walk(captured);
+            assert.equal(count, 3);
+        } finally { globalThis.fetch = original; }
+    });
+}

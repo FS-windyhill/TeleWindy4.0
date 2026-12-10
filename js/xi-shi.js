@@ -39,10 +39,10 @@ const XiShi = {
                 const index = ChatBubbles.indexOf(message, key);
                 if (index === null) return [];
                 const parsed = ChatBubbles.parse(message);
-                bubbleType = index === 'thought' ? 'thought' : index === message.bubbleIds.length ? 'image' : 'text';
+                bubbleType = index === 'thought' ? 'thought' : ChatBubbles.imageAt(message, index) ? 'image' : 'text';
                 bubbleOrder = index === 'thought' ? -1 : index;
                 text = bubbleType === 'thought' ? parsed.thought : bubbleType === 'text' ? parsed.parts[index] : '';
-                if (bubbleType !== 'image') imageDescription = '';
+                imageDescription = bubbleType === 'image' ? ChatBubbles.imageAt(message, index).description : '';
             }
             // ★ 只快照文字和识图描述，原图与过期状态不进入夕拾；排队期间改写原消息也不改变收藏。
             const snapshot = {

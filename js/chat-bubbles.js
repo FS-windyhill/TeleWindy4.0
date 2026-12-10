@@ -89,7 +89,67 @@ const ChatBubbles = {
     },
 
     hasImage(message) {
-        return !!(message?.images?.length || message?.isImageExpired || message?.image_description);
+        return !!(message?.imageSlotCount || message?.imageBubbleKeys?.length || message?.images?.some(Boolean) || message?.isImageExpired || message?.image_description);
+    },
+
+    // ★ 图片槽位不会随原图清理移动；key、描述和空槽一起保留，复制不依赖 DOM 的 img。
+    imageParts(message) {
+        const count = Math.max(message?.imageSlotCount || 0, message?.imageBubbleKeys?.length || 0, message?.images?.length || 0,
+            message?.image_descriptions?.length || 0, this.hasImage(message) ? 1 : 0);
+        return Array.from({ length: count }, (_, index) => ({
+            index, key: message.imageBubbleKeys?.[index] || (index === 0 ? message.imageBubbleKey : null),
+            src: message.images?.[index] || null,
+            description: count === 1 ? message.image_description || message.image_descriptions?.[0] || ''
+                : Array.isArray(message.image_descriptions) ? message.image_descriptions[index] || '' : index === 0 ? message.image_description || '' : '',
+            expired: !message.images?.[index]
+        }));
+    },
+
+    imageAt(message, partIndex) {
+        this.ensure(message);
+        return Number.isInteger(partIndex) ? this.imageParts(message)[partIndex - message.bubbleIds.length] || null : null;
+    },
+
+    visibleImages(message) {
+        this.ensure(message);
+        if (message.isHidden) return [];
+        const parts = this.imageParts(message);
+        const visible = parts.filter(part => !message.hiddenBubbleKeys.includes(part.key));
+        // ★ 旧版合并描述无法确定属于哪张图；只要隐藏了其中一张，就不把这段合并内容送给模型。
+        if (visible.length !== parts.length) {
+            for (const part of visible) if (part.description.startsWith('（旧版多图合并描述）')) part.description = '';
+        }
+        return visible;
+    },
+
+    imageCopyText(message, partIndex) {
+        const part = this.imageAt(message, partIndex);
+        return part ? part.description ? `[图片描述: ${part.description}]`
+            : part.expired ? '[图片（原图已清理）]' : '[图片]' : '';
+    },
+
+    // ★ 兼容旧单图结果；新结果按 key 回填，删除或清理期间迟到的结果不会串到其他图片。
+    setImageDescriptions(message, result) {
+        this.ensure(message);
+        let values = result;
+        if (typeof values === 'string') {
+            try { const parsed = JSON.parse(values); if (Array.isArray(parsed)) values = parsed; } catch (_) { /* 旧版纯文字描述 */ }
+        }
+        const parts = this.imageParts(message);
+        if (!Array.isArray(values)) values = [{ key: parts[0]?.key, description: String(values || '') }];
+        values.forEach((value, index) => {
+            const target = typeof value === 'object' && value !== null
+                ? parts.find(part => part.key === value.key) : parts[index];
+            if (target) message.image_descriptions[target.index] = String(value?.description ?? value ?? '').trim();
+        });
+        this.syncImageDescription(message);
+    },
+
+    syncImageDescription(message) {
+        const descriptions = message.image_descriptions || [];
+        message.image_description = descriptions.length > 1
+            ? descriptions.map((text, index) => text ? `图片${index + 1}：${text}` : '').filter(Boolean).join('\n\n') || null
+            : descriptions[0] || null;
     },
 
     // ★ 一次迁移旧下标：文字按原顺序、图片按文字数量、思考用特殊索引。
@@ -137,6 +197,24 @@ const ChatBubbles = {
             message.hiddenBubbleKeys = hidden.map(index => index === 'thought' ? message.thoughtBubbleKey
                 : index === parts.length ? message.imageBubbleKey : message.bubbleIds[index]).filter(Boolean);
             changed = true;
+        }
+        if (this.hasImage(message)) {
+            const imageCount = Math.max(message.imageSlotCount || 0, message.images?.length || 0, message.imageBubbleKeys?.length || 0,
+                message.image_descriptions?.length || 0, 1);
+            if (!Array.isArray(message.imageBubbleKeys)) {
+                // ★ 旧版一组图片共用隐藏状态，迁移时整组继承，不能把旧隐藏图片重新暴露。
+                const hidden = message.hiddenBubbleKeys.includes(message.imageBubbleKey);
+                message.imageBubbleKeys = Array.from({ length: imageCount }, (_, i) => i ? this.newKey() : message.imageBubbleKey);
+                if (hidden) message.hiddenBubbleKeys.push(...message.imageBubbleKeys.slice(1));
+                changed = true;
+            }
+            while (message.imageBubbleKeys.length < imageCount) { message.imageBubbleKeys.push(this.newKey()); changed = true; }
+            if (!Array.isArray(message.image_descriptions)) {
+                message.image_descriptions = Array(imageCount).fill('');
+                if (message.image_description) message.image_descriptions[0] = imageCount > 1
+                    ? `（旧版多图合并描述）${message.image_description}` : message.image_description;
+                changed = true;
+            }
         }
         // ★ 只有存在隐藏气泡时才持久化文字快照；旧备份中的普通消息在加载时自动瘦身。
         if (message.hiddenBubbleKeys.length) {
@@ -243,11 +321,14 @@ const ChatBubbles = {
         const kept = parsed.parts.map((text, i) => ({ text, id: message.bubbleIds[i] }))
             .filter(part => !selected.has(part.id));
         const keepThought = !!parsed.thought && !selected.has(message.thoughtBubbleKey);
-        if (selected.has(message.imageBubbleKey)) {
-            message.images = null;
-            message.image_description = null;
-            message.isImageExpired = false;
-        }
+        const imageParts = this.imageParts(message).filter(part => !selected.has(part.key));
+        message.imageSlotCount = imageParts.length;
+        message.imageBubbleKeys = imageParts.map(part => part.key);
+        message.imageBubbleKey = message.imageBubbleKeys[0] || null;
+        message.images = imageParts.some(part => part.src) ? imageParts.map(part => part.src) : null;
+        message.image_descriptions = imageParts.map(part => part.description);
+        message.isImageExpired = imageParts.some(part => part.expired);
+        this.syncImageDescription(message);
         const thoughtMatch = String(message.content || '').match(/<(?:think|thinking|thought)[^>]*>[\s\S]*?(?:<\/(?:think|thinking|thought)>|$)/i);
         const body = kept.map(part => part.text).join('\n\n');
         message.content = (parsed.prefix + (keepThought && thoughtMatch ? `${thoughtMatch[0]}\n\n` : '') + body).trim();
@@ -264,7 +345,7 @@ const ChatBubbles = {
         const hidden = new Set(message.hiddenBubbleKeys || []);
         const indices = (message.bubbleIds || []).map((key, index) => hidden.has(key) ? index : null)
             .filter(index => index !== null);
-        if (this.hasImage(message) && hidden.has(message.imageBubbleKey)) indices.push(count);
+        this.imageParts(message).forEach((part, index) => { if (hidden.has(part.key)) indices.push(count + index); });
         if (this.parse(message).thought && hidden.has(message.thoughtBubbleKey)) indices.unshift('thought');
         const old = Array.isArray(message.hiddenIndices) ? message.hiddenIndices : [];
         if (old.length === indices.length && old.every((value, index) => value === indices[index])) return false;
@@ -275,14 +356,15 @@ const ChatBubbles = {
     keyAt(message, index) {
         this.ensure(message);
         if (index === 'thought') return this.parse(message).thought ? message.thoughtBubbleKey : null;
-        if (index === message.bubbleIds.length && this.hasImage(message)) return message.imageBubbleKey;
+        if (Number.isInteger(index) && index >= message.bubbleIds.length) return this.imageParts(message)[index - message.bubbleIds.length]?.key || null;
         return Number.isInteger(index) ? message.bubbleIds[index] || null : null;
     },
 
     indexOf(message, key) {
         this.ensure(message);
         if (key === message.thoughtBubbleKey && this.parse(message).thought) return 'thought';
-        if (key === message.imageBubbleKey && this.hasImage(message)) return message.bubbleIds.length;
+        const imageIndex = this.imageParts(message).findIndex(part => part.key === key);
+        if (imageIndex >= 0) return message.bubbleIds.length + imageIndex;
         const index = message.bubbleIds.indexOf(key);
         return index >= 0 ? index : null;
     },

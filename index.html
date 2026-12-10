@@ -18,7 +18,7 @@
     <link rel="stylesheet" href="./vendor/katex/katex.min.css?v=0.19.1">
 
     <!-- ★ 夕拾导入导出分组更新，版本参数避免 PWA 沿用旧样式。 -->
-    <link rel="stylesheet" href="./style.css?v=20261209-duration-1">
+    <link rel="stylesheet" href="./style.css?v=20261210-image-bubbles-2">
 </head>
 <body>
 
@@ -2070,20 +2070,16 @@
             <div id="group-chat-status" class="group-chat-feedback" role="status"></div>
             <!-- ★ 群聊与单聊共用底栏样式；控件 ID 独立，切换会话时保留各自的草稿。 -->
             <footer class="app-footer">
-                <div id="group-chat-image-preview" class="hidden">
-                    <div class="group-chat-preview-frame">
-                        <img id="group-chat-preview-img" alt="待发送图片">
-                        <button type="button" id="group-chat-clear-image" aria-label="移除图片">×</button>
-                    </div>
-                </div>
-                <input type="file" id="group-chat-image-input" accept="image/*" hidden>
+                <!-- ★ 多图缩略图与逐张移除按钮由共用图片模块生成。 -->
+                <div id="group-chat-image-preview" class="hidden" aria-label="待发送图片，最多三张"></div>
+                <input type="file" id="group-chat-image-input" accept="image/*" multiple hidden>
                 <button type="button" id="group-chat-reroll" class="footer-btn" title="重新生成" aria-label="重新生成" disabled>
                     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                         <path d="M12 2L14.8 8.4L22 12L14.8 15.6L12 22L9.2 15.6L2 12L9.2 8.4L12 2Z"/>
                     </svg>
                 </button>
                 <textarea id="group-chat-draft" rows="1" aria-label="群消息" placeholder="说点什么..."></textarea>
-                <button type="button" id="group-chat-upload" class="footer-btn" title="上传图片" aria-label="上传图片">
+                <button type="button" id="group-chat-upload" class="footer-btn" title="上传图片（最多3张）" aria-label="上传图片（最多3张）">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
                         <path d="M12 5v14M5 12h14"/>
                     </svg>
@@ -2141,15 +2137,10 @@
 
             <footer class="app-footer">
                 <!-- ★★★ 1. 把预览容器放在 footer 标签内部的第一行 ★★★ -->
-                <div id="image-preview-container">
-                    <div style="position: relative;">
-                        <img id="image-preview-img" src="">
-                        <button id="clear-image-btn" style="position: absolute; top: -8px; right: -8px; background: red; color: white; border: none; border-radius: 50%; width: 20px; height: 20px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 12px;">×</button>
-                    </div>
-                </div>
+                <div id="image-preview-container" aria-label="待发送图片，最多三张"></div>
 
                 <!-- 2. 隐藏的文件输入框 -->
-                <input type="file" id="image-upload-input" accept="image/*" style="display: none;">
+                <input type="file" id="image-upload-input" accept="image/*" multiple style="display: none;">
 
                 <!-- Reroll: 把 '✦' 换成了 星星/魔法图标 -->
                 <button id="reroll-footer-btn" class="footer-btn" title="重新生成">
@@ -2167,7 +2158,7 @@
                 </div>
 
                 <!-- Upload: 把 '+' 换成了 圆角加号图标 -->
-                <button id="upload-image-btn" class="footer-btn" title="上传图片">
+                <button id="upload-image-btn" class="footer-btn" title="上传图片（最多3张）">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                         <line x1="12" y1="5" x2="12" y2="19"></line>
                         <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -3590,25 +3581,27 @@
 
     <!-- 项目脚本：先加载独立服务，再加载主业务入口 -->
     <script src="./js/model-api.js?v=20261129-runtime-cache-1"></script>
-    <script src="./js/config.js?v=20261129-runtime-cache-1"></script>
+    <script src="./js/config.js?v=20261210-image-bubbles-2"></script>
     <script src="./js/css-presets.js?v=20261101-header-default-2"></script>
     <script src="./js/custom-css.js?v=20261101-prefix-parser-1"></script>
     <!-- ★ 气泡身份要先于存储迁移、历史过滤和聊天页加载。 -->
-    <script src="./js/chat-bubbles.js?v=20261127-group-interactions-1"></script>
+    <!-- ★ 两种聊天共用三张图片上限、预览与原图清理。 -->
+    <script src="./js/chat-images.js?v=20261210-image-bubbles-2"></script>
+    <script src="./js/chat-bubbles.js?v=20261210-image-bubbles-2"></script>
     <script src="./js/storage.js?v=20261209-duration-1"></script>
     <!-- ★ 存储统计只在打开管理页时读取旧数据，不改变 IndexedDB 格式。 -->
-    <script src="./js/storage-space.js?v=20261024-4"></script>
+    <script src="./js/storage-space.js?v=20261210-image-bubbles-2"></script>
     <!-- ★ 前台时长独立采样，统计页读取每日总量；版本参数避免旧 PWA 沿用旧脚本。 -->
     <script src="./js/frontend-usage.js?v=20261209-duration-1"></script>
     <script src="./js/usage-stats.js?v=20261209-duration-2"></script>
     <script src="./js/world-info.js"></script>
     <script src="./js/cloud-sync.js?v=20261129-backup-security-1"></script>
-    <script src="./js/history-visibility.js?v=20261023-bubble-id-1"></script>
+    <script src="./js/history-visibility.js?v=20261210-image-bubbles-2"></script>
     <script src="./js/offline-chat.js?v=20261029-offline-1"></script>
     <!-- ★ 电话独立管理临时会话与音频，不把电话模式写入角色持久化字段。 -->
     <script src="./js/phone-call.js?v=20261121-phone-wake-lock-1"></script>
     <!-- ★ 夕拾只读纪念快照，复用现有列表搜索，不参与 AI 上下文。 -->
-    <script src="./js/xi-shi.js?v=20261209-selection-1"></script>
+    <script src="./js/xi-shi.js?v=20261210-image-bubbles-2"></script>
     <script src="./js/phone-history.js?v=20261119-phone-history-2"></script>
     <script src="./js/chat-voice-input.js?v=20261116-chat-voice-toast-3"></script>
     <!-- ★ 世界感知这次扩展了天气适配器，带版本参数避免旧静态缓存继续拿到单天气源脚本。 -->
@@ -3626,8 +3619,8 @@
     <!-- ★ 主动消息返回路径与后台设置拆页同步更新，避免 PWA 沿用旧脚本。 -->
     <script src="./js/proactive-messages.js?v=20261129-interfaces-1"></script>
     <!-- ★ 切屏调用模式移入独立页面，更新版本参数避免 PWA 沿用旧保存逻辑。 -->
-    <script src="./js/group-chat.js?v=20261127-group-interactions-1"></script>
-    <script src="./script.js?v=20261209-selection-1"></script>
+    <script src="./js/group-chat.js?v=20261210-image-bubbles-2"></script>
+    <script src="./script.js?v=20261210-image-draft-3"></script>
 <script>
     document.getElementById('usage-entry').addEventListener('click', () => UsageStats.open().catch(console.warn));
     document.getElementById('usage-entry').addEventListener('keydown', e => { if(e.key === 'Enter' || e.key === ' ') { e.preventDefault(); UsageStats.open().catch(console.warn); } });

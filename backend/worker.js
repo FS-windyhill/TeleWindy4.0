@@ -1,6 +1,6 @@
 const DEFAULT_JOB_TTL_HOURS = 6;
 // ★ 前端只用此版本识别已部署的 Worker；发布新版 worker.js 时同步递增。
-const WORKER_VERSION = "2026.11.29.4";
+const WORKER_VERSION = "2026.12.10.2";
 const WORKER_PROTOCOL_VERSION = 1;
 const MIN_JOB_TTL_HOURS = 0.25;
 const MAX_JOB_TTL_HOURS = 24;
@@ -1217,6 +1217,26 @@ async function runJob(jobId, body, env) {
 // 2. 处理完成会尽量立即删除载荷，异常时由一小时 TTL 清理；
 // 3. image_description 与最终回复保存在 job 的 Durable Object，供前端补回历史记录。
 async function analyzeVisionImage(vision, env, jobId, ttlSeconds) {
+  // ★ 每张图独立识别，结果带前端气泡 key；汇总用量后仍沿用旧 job 回传结构。
+  if (Array.isArray(vision.image)) {
+    const descriptions = [];
+    let usage = null;
+    const mergeUsage = (target, source) => {
+      for (const [key, value] of Object.entries(source || {})) {
+        if (typeof value === "number") target[key] = (target[key] || 0) + value;
+        else if (value && typeof value === "object") mergeUsage(target[key] ||= {}, value);
+      }
+    };
+    for (const [index, image] of vision.image.entries()) {
+      const result = await analyzeVisionImage({ ...vision, image }, env, jobId, ttlSeconds);
+      descriptions.push(vision.imageKeys?.[index] ? { key: vision.imageKeys[index], description: result.description } : result.description);
+      if (result.usage) {
+        usage ||= { site: result.usage.site, model: result.usage.model, usage: {} };
+        mergeUsage(usage.usage, result.usage.usage);
+      }
+    }
+    return { description: JSON.stringify(descriptions), usage };
+  }
   try {
     if (!vision.url) throw new Error("vision_url_missing");
     if (!vision.model) throw new Error("vision_model_missing");
@@ -1232,8 +1252,8 @@ async function analyzeVisionImage(vision, env, jobId, ttlSeconds) {
         {
           role: "user",
           content: [
-            { type: "text", text: vision.prompt || "描述这张图片" },
-            { type: "image_url", image_url: { url: vision.image } }
+            { type: "text", text: (vision.prompt || "描述图片内容") + ((vision.prompt || "").includes("如果有多张图片，也请只输出图片的客观内容，不要追加评论和总结") ? "" : "\n如果有多张图片，也请只输出图片的客观内容，不要追加评论和总结") },
+            ...(Array.isArray(vision.image) ? vision.image : [vision.image]).map(url => ({ type: "image_url", image_url: { url } }))
           ]
         }
       ],
@@ -1284,18 +1304,31 @@ function injectImageDescription(messages, description, userMessageIndex) {
   const index = Number.isInteger(userMessageIndex) && userMessageIndex >= 0
     ? userMessageIndex : nextMessages.length - 1;
   if (nextMessages[index]?.role !== "user") throw new Error("vision_user_message_missing");
-  nextMessages[index].content = `${nextMessages[index].content || ""}\n\n[System Info: 对方发送了一张图片，图片内容描述: ${description}]`;
+  // ★ 结构化结果只用于准确回填；主模型读取可读的逐图客观描述。
+  let readable = description;
+  try {
+    const values = JSON.parse(description);
+    if (Array.isArray(values)) readable = values.map((value, i) => `图片${i + 1}：${value?.description ?? value}`).join("\n\n");
+  } catch (_) { /* 兼容旧单图纯文字结果 */ }
+  nextMessages[index].content = `${nextMessages[index].content || ""}\n\n[System Info: 对方发送了一张图片，图片内容描述: ${readable}]`;
   return nextMessages;
 }
 
 function sanitizeVisionPayload(vision, defaultAuthMode) {
   if (!vision || typeof vision !== "object" || Array.isArray(vision)) return null;
-  const image = String(vision.image || "").trim();
-  if (!image) return null;
+  // ★ 兼容旧单图客户端；多图最多三张，原图仍只存在于本次临时任务。
+  const images = (Array.isArray(vision.image) ? vision.image : [vision.image]).filter(Boolean);
+  if (!images.length) return null;
+  if (images.length > 3 || images.some(image => typeof image !== "string" || !image.trim())) {
+    throw new Error("invalid_vision_images");
+  }
+  const image = Array.isArray(vision.image) ? images : images[0];
 
   const authMode = sanitizeAuthMode(vision.auth_mode || defaultAuthMode);
   return {
     image,
+    imageKeys: Array.isArray(vision.image_keys) && vision.image_keys.length === images.length
+      ? vision.image_keys.map(key => String(key || "").slice(0, 128)) : [],
     url: normalizeUrl(vision.url),
     apiType: ModelApi.normalizeType(vision.api_type),
     key: authMode === "server_secret" ? "" : String(vision.key || ""),

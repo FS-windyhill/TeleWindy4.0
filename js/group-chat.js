@@ -116,11 +116,7 @@ const GroupChat = {
             imageInput.value = '';
             imageInput.click();
         };
-        imageInput.onchange = () => void this.selectImage(imageInput.files[0]);
-        this.el('group-chat-clear-image').onclick = () => {
-            this.imageDrafts.delete(this.currentId);
-            this.renderImagePreview();
-        };
+        imageInput.onchange = () => void this.selectImage(Array.from(imageInput.files || []));
         this.bindMessageActions();
     },
 
@@ -200,8 +196,7 @@ const GroupChat = {
         const found = this.resolveBubble(target);
         if (!found) return '';
         const { message, index } = found;
-        return index === message.bubbleIds.length
-            ? (message.image_description ? '[图片描述: ' + message.image_description + ']' : '[图片]')
+        return ChatBubbles.imageAt(message, index) ? ChatBubbles.imageCopyText(message, index)
             : cleanMarkdownForCopy(ChatBubbles.parse(message).parts[index]);
     },
 
@@ -221,8 +216,8 @@ const GroupChat = {
         if (action === 'copy') return this.copyBubbles([target]);
         if (action === 'multi-select') return this.enterSelectMode();
         if (action === 'edit') {
-            const image = found.index === found.message.bubbleIds.length;
-            const oldText = image ? found.message.image_description || '' : ChatBubbles.parse(found.message).parts[found.index];
+            const image = ChatBubbles.imageAt(found.message, found.index);
+            const oldText = image ? image.description : ChatBubbles.parse(found.message).parts[found.index];
             UI.showEditModal(oldText, newText => {
                 if (newText.trim() && newText !== oldText) void this.changeBubbles([target], 'edit', newText);
             });
@@ -250,12 +245,13 @@ const GroupChat = {
                     if (action === 'delete') return ChatBubbles.deleteParts(message, valid) ? [message] : [];
                     if (action === 'edit') {
                         const index = ChatBubbles.indexOf(message, valid[0]);
-                        if (index === message.bubbleIds.length) message.image_description = value;
+                        const image = ChatBubbles.imageAt(message, index);
+                        if (image) ChatBubbles.setImageDescriptions(message, [{ key: image.key, description: value }]);
                         else ChatBubbles.editPart(message, valid[0], value);
                     } else if (action === 'toggle-hidden') {
                         // ★ 兼容旧备份的整条隐藏，转为逐气泡隐藏后再切换选中项。
                         if (message.isHidden) {
-                            for (const key of [...message.bubbleIds, message.imageBubbleKey].filter(Boolean)) ChatBubbles.setHidden(message, key, true);
+                            for (const key of [...message.bubbleIds, ...(message.imageBubbleKeys || [])].filter(Boolean)) ChatBubbles.setHidden(message, key, true);
                             message.isHidden = false;
                         }
                         valid.forEach(key => ChatBubbles.setHidden(message, key, value));
@@ -627,8 +623,9 @@ const GroupChat = {
     messageParts(message) {
         ChatBubbles.ensure(message);
         const text = ChatBubbles.parse(message).parts.map((part, partIndex) => ({ text: part, partIndex }));
-        const image = message.images?.[0] || (message.isImageExpired ? 'expired' : null);
-        return image ? text.concat({ text: '', image, partIndex: text.length }) : text;
+        return text.concat(ChatBubbles.imageParts(message).map(part => ({
+            text: '', image: part.src || 'expired', partIndex: text.length + part.index
+        })));
     },
 
     createMessageRow(group, message, animate = false, count = Infinity) {
@@ -665,7 +662,7 @@ const GroupChat = {
         this.el('group-chat-status').textContent = turn?.status || failure || '';
         this.el('group-chat-reroll').disabled = !!turn || !this.find(id)?.history.some(message => message.role === 'user');
         // ★ 有新草稿时直接发送并打断上一轮。空输入时按钮跟单聊一样用于停止等待。
-        const hasDraft = !!(this.el('group-chat-draft').value.trim() || this.imageDrafts.get(id)?.image);
+        const hasDraft = !!(this.el('group-chat-draft').value.trim() || ChatImages.list(this.imageDrafts.get(id)?.image).length);
         const send = this.el('group-chat-send');
         const stopping = !!turn && !hasDraft;
         send.dataset.action = stopping ? 'stop-wait' : 'send';
@@ -673,23 +670,19 @@ const GroupChat = {
         send.setAttribute('aria-label', send.title);
     },
 
-    async selectImage(file) {
+    async selectImage(files) {
         const id = this.currentId;
-        if (!file || !id) return;
-        if (!file.type.startsWith('image/')) {
-            Toast.show('请选择图片文件。', { icon: 'warning' });
-            return;
-        }
-        // ★ 读图和草稿归属同一个群。切群、取消或重新选图时旧读取不会回填到别处。
-        const draft = { image: this.imageDrafts.get(id)?.image || '', loading: true };
+        if (!files?.length || !id) return;
+        // ★ 草稿绑定群 ID；旧读取和移除操作不能把图回填到另一群。
+        const draft = { image: this.imageDrafts.get(id)?.image || [], loading: true };
         this.imageDrafts.set(id, draft);
         try {
-            const image = await App.readFile(file);
+            const image = await ChatImages.append(ChatImages.list(draft.image), files, file => App.readFile(file));
             if (this.imageDrafts.get(id) !== draft) return;
             draft.image = image;
             if (this.currentId === id) this.el('group-chat-draft').focus();
         } catch (error) {
-            if (this.imageDrafts.get(id) === draft) Toast.show('无法读取这张图片。', { icon: 'warning' });
+            if (this.imageDrafts.get(id) === draft) Toast.show(error.message || '无法读取图片。', { icon: 'warning' });
         } finally {
             draft.loading = false;
             if (this.currentId === id) this.renderImagePreview();
@@ -697,11 +690,17 @@ const GroupChat = {
     },
 
     renderImagePreview() {
-        const image = this.imageDrafts.get(this.currentId)?.image;
-        const preview = this.el('group-chat-preview-img');
-        if (image) preview.src = image;
-        else preview.removeAttribute('src');
-        this.el('group-chat-image-preview').classList.toggle('hidden', !image);
+        const id = this.currentId;
+        const images = ChatImages.list(this.imageDrafts.get(id)?.image);
+        const container = this.el('group-chat-image-preview');
+        container.classList.toggle('hidden', !images.length);
+        ChatImages.preview(container, images, index => {
+            const next = [...images];
+            next.splice(index, 1);
+            if (next.length) this.imageDrafts.set(id, { image: next, loading: false });
+            else this.imageDrafts.delete(id);
+            this.renderImagePreview();
+        });
         this.renderStatus(this.currentId);
     },
 
@@ -743,6 +742,9 @@ const GroupChat = {
             const privateChatBridge = sender
                 ? this.consumeBridgeRound(group.privateChatBridge, turn.privateBridgeRound)
                 : group.privateChatBridge;
+            // ★ 共用按张数清理；复制旧记录后裁剪，写库失败不会提前丢失内存中的原图。
+            history = history.map(item => ({ ...item }));
+            ChatImages.prune(history);
             const next = { ...group, memberAvatars, history, privateChatBridge };
             return groups.map(item => item.id === id ? next : item);
         });
@@ -750,6 +752,7 @@ const GroupChat = {
         if (replacing) turn.replaced = true;
         if (savedMessage?.role === 'user') {
             this.queueUserWaterfall(id, savedMessage);
+            if (this.currentId === id) this.renderHistory(this.find(id), true);
         } else if (this.currentId === id) {
             const list = this.el('group-chat-messages');
             const nearBottom = list.scrollHeight - list.clientHeight - list.scrollTop < 90;
@@ -854,8 +857,8 @@ const GroupChat = {
             Toast.show('图片正在读取，请稍后发送。', { icon: 'warning' });
             return;
         }
-        const image = imageDraft?.image;
-        if (!content && !image) return;
+        const image = ChatImages.list(imageDraft?.image);
+        if (!content && !image.length) return;
         this.stopTurn(group.id);
         this.failedTurns.delete(group.id);
         draft.value = '';
@@ -867,7 +870,7 @@ const GroupChat = {
         this.renderImagePreview();
         try {
             const message = { role: 'user', content };
-            if (image) message.images = [image];
+            if (image.length) message.images = image;
             const saved = await this.appendMessage(group.id, message);
             if (saved && !turn.controller.signal.aborted) void this.generate(group.id, turn, 450);
             else if (this.turns.get(group.id) === turn) this.stopTurn(group.id);
@@ -878,7 +881,7 @@ const GroupChat = {
                 this.drafts.set(group.id, content);
                 if (this.currentId === group.id) draft.value = content;
             }
-            if (image && !this.imageDrafts.has(group.id)) this.imageDrafts.set(group.id, imageDraft);
+            if (image.length && !this.imageDrafts.has(group.id)) this.imageDrafts.set(group.id, imageDraft);
             if (this.currentId === group.id) {
                 UI.autoGrowComposer(draft);
                 this.renderImagePreview();
@@ -925,21 +928,23 @@ const GroupChat = {
     // ★ 识图遵循线上单聊的设置。原图只用于当前这轮，历史请求和单聊桥接只带描述或占位符。
     async prepareImage(id, history, settings, signal) {
         const lastReply = history.findLastIndex(message => message.role === 'assistant');
-        const message = history.slice(lastReply + 1).findLast(item => item.images?.[0]
-            && !item.isHidden && !ChatBubbles.isHidden(item, ChatBubbles.keyAt(item, ChatBubbles.parse(item).parts.length)));
+        const message = history.slice(lastReply + 1).findLast(item => ChatBubbles.visibleImages(item).some(part => part.src));
         if (!message) return null;
-        const image = message.images[0];
+        const parts = ChatBubbles.visibleImages(message).filter(part => part.src &&
+            (settings.IMAGE_API_MODE === 'multimodal' || !part.description));
+        if (!parts.length) return null;
+        const image = parts.map(part => part.src);
         if (settings.IMAGE_API_MODE === 'multimodal') {
             settings.MULTIMODAL_IMAGE = image;
             settings.MULTIMODAL_MESSAGE_INDEX = 1; // 群历史和本轮消息共用第 2 条请求消息。
             return { sentAt: message.sentAt, attached: true };
         }
-        if (message.image_description) return null;
         const vision = App.buildChatVisionSettings(signal);
+        vision.imageKeys = parts.map(part => part.key);
         if (API.shouldUseAsyncBackend(settings)) {
             const authMode = settings.ASYNC_BACKEND_KEY_MODE || 'client_key';
             settings.ASYNC_BACKEND_VISION = {
-                image, url: vision.url, model: vision.model, prompt: vision.prompt,
+                image, imageKeys: vision.imageKeys, url: vision.url, model: vision.model, prompt: vision.prompt,
                 key: authMode === 'server_secret' ? '' : vision.key, auth_mode: authMode
             };
             return { sentAt: message.sentAt, attached: false };
@@ -962,9 +967,12 @@ const GroupChat = {
         await this.commit(groups => {
             const group = groups.find(item => item.id === id);
             if (!group || signal.aborted) return groups;
-            const history = group.history.map(message => message.sentAt === sentAt
-                ? { ...message, image_description: description }
-                : message);
+            const history = group.history.map(message => {
+                if (message.sentAt !== sentAt) return message;
+                const next = structuredClone(message);
+                ChatBubbles.setImageDescriptions(next, description);
+                return next;
+            });
             return groups.map(item => item.id === id ? { ...group, history } : item);
         });
     },
@@ -1168,10 +1176,15 @@ const GroupChat = {
         if (message.isHidden) return '';
         const visible = HistoryVisibility.buildVisibleMessage(message, { includeImageDescription: false });
         const content = visible?.content || '';
-        if (!ChatBubbles.hasImage(message) || ChatBubbles.isHidden(message, message.imageBubbleKey)) return content;
-        const description = currentImage?.description || message.image_description;
-        const imageLabel = currentImage?.attached ? '[图片：原图随本次请求附上]'
-            : description ? '[图片：' + description + ']' : '[图片]';
+        // ★ 临时识图结果也按 key 对应，隐藏和删除的图片不能借描述回到上下文。
+        if (!ChatBubbles.hasImage(message)) return content;
+        const source = currentImage?.description ? structuredClone(message) : message;
+        if (currentImage?.description) ChatBubbles.setImageDescriptions(source, currentImage.description);
+        const parts = ChatBubbles.visibleImages(source);
+        if (!parts.length) return content;
+        const descriptions = parts.map(part => part.description).filter(Boolean).join('\n');
+        const imageLabel = [descriptions ? '[图片：' + descriptions + ']' : '',
+            currentImage?.attached ? '[图片：原图随本次请求附上]' : !descriptions ? '[图片]' : ''].filter(Boolean).join('\n');
         return [content, imageLabel].filter(Boolean).join('\n');
     },
 

@@ -48,7 +48,7 @@ test('未保存设置时，文字和视觉的测试 / 拉取按钮直接使用�
     const els = { settingUrl: { value: 'TEXT.EXAMPLE.COM/v1' }, settingKey: { value: 'key' }, settingModel: { value: 'text' },
         settingVisionUrl: { value: 'VISION.EXAMPLE.COM/v1beta/models' }, settingVisionKey: { value: 'vkey' },
         settingVisionModel: { value: 'vision' }, visionStatus: {}, testVisionBtn: {}, fetchBtn: {}, fetchVisionBtn: {} };
-    const context = vm.createContext({ UI: { els }, document: { getElementById: id => elements.get(id) }, console,
+    const context = vm.createContext({ ChatImages: require('../js/chat-images.js'), UI: { els }, document: { getElementById: id => elements.get(id) }, console,
         API: { testConnection: async (...args) => calls.push(['test', ...args]),
             fetchModels: async (...args) => { calls.push(['models', ...args]); return { data: [{ id: 'model' }] }; } }, alert() {} });
     const methods = ['async handleTestConnection', 'async handleVisionTestConnection', 'async fetchModelsForUI', 'async fetchVisionModelsForUI'];
@@ -72,7 +72,7 @@ test('未保存设置时，文字和视觉的测试 / 拉取按钮直接使用�
 
 function harness(responseData) {
     const calls = [];
-    const context = vm.createContext({ ModelApi, URL, console: { log() {}, warn() {}, error() {} },
+    const context = vm.createContext({ ChatImages: require('../js/chat-images.js'), ModelApi, URL, console: { log() {}, warn() {}, error() {} },
         window: { location: { href: 'https://app.example/' } }, Date,
         UsageStats: { fetch: async (url, options) => { calls.push({ url, options }); return Response.json(responseData); } },
         fetch: async (url, options) => { calls.push({ url, options }); return Response.json(responseData); } });
@@ -142,7 +142,7 @@ test('保存文字和视觉预设时保留地址原文，并分别保存接口�
         settingVisionModel: { value: 'vision-model' }, settingVisionPrompt: { value: '描述图片' },
         presetSelect: { value: '' }, visionPresetSelect: { value: '' } };
     const state = { settings: {} };
-    const context = vm.createContext({ ModelApi, CONFIG: { DEFAULT: {} }, STATE: state,
+    const context = vm.createContext({ ChatImages: require('../js/chat-images.js'), ModelApi, CONFIG: { DEFAULT: {} }, STATE: state,
         UI: { els, renderPresetMenu() {}, renderVisionPresetMenu() {} }, Storage: { async saveSettings() {} },
         document: { getElementById: element }, prompt: () => '测试预设', confirm: () => true, alert() {} });
     const method = name => {

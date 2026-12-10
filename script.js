@@ -689,7 +689,7 @@ const STATE = {
     visibleMsgCount: 15, // ★★★ 新增：当前聊天窗口显示的条数，默认为15
     isSelectMode: false,      // 当前是否处于多选模式
     selectedBubbles: new Set(),  // 存储选中的气泡DOM元素
-    pendingImage: null, // ★★★ 新增：暂存用户选择的图片 (Base64)
+    pendingImage: null, // ★ 待发送图片数组（最多三张）；兼容旧单图字符串。
 
     // ★★★ 线下见面模式 START ★★★
     offlineVisibleMsgCount: 15,        // 线下页面当前显示的卡片数（向上加载更多）
@@ -1251,6 +1251,7 @@ const API = {
             // Worker 用完即丢，不会把原图或视觉 Key 写进 KV。
             visionPayload = {
                 image: visionSettings.image,
+                image_keys: visionSettings.imageKeys,
                 url: ModelApi.resolve(visionSettings.url, visionSettings.apiType, visionSettings.model).url,
                 api_type: visionSettings.apiType || 'auto',
                 auth_mode: visionSettings.auth_mode || settings.ASYNC_BACKEND_KEY_MODE || 'client_key',
@@ -1262,17 +1263,17 @@ const API = {
 
         // ★ 后台多模态同样只把本轮图片挂到指定 user 消息；历史消息始终保持纯文字。
         let messagesForJob = messages.map(message => ({ ...message }));
-        const multimodalImage = settings.IMAGE_API_MODE === 'multimodal' ? String(settings.MULTIMODAL_IMAGE || '') : '';
+        const multimodalImage = settings.IMAGE_API_MODE === 'multimodal' ? ChatImages.list(settings.MULTIMODAL_IMAGE) : '';
         const multimodalIndex = Number.isInteger(settings.MULTIMODAL_MESSAGE_INDEX)
             ? settings.MULTIMODAL_MESSAGE_INDEX
             : -1;
-        if (multimodalImage && messagesForJob[multimodalIndex]?.role === 'user') {
+        if (multimodalImage.length && messagesForJob[multimodalIndex]?.role === 'user') {
             const targetMessage = messagesForJob[multimodalIndex];
             messagesForJob[multimodalIndex] = {
                 ...targetMessage,
                 content: [
                     { type: 'text', text: String(targetMessage.content || '') || '请查看这张图片。' },
-                    { type: 'image_url', image_url: { url: multimodalImage } }
+                    ...ChatImages.blocks(multimodalImage)
                 ]
             };
         }
@@ -1325,8 +1326,8 @@ const API = {
             payloadBytes,
             maxTokens: payload.max_tokens,
             ttlHours: payload.ttl_hours,
-            hasImage: !!visionPayload || !!multimodalImage,
-            imageMode: visionPayload ? 'separate' : (multimodalImage ? 'multimodal' : 'none'),
+            hasImage: !!visionPayload || multimodalImage.length > 0,
+            imageMode: visionPayload ? 'separate' : (multimodalImage.length ? 'multimodal' : 'none'),
             usesVisionApi: !!visionPayload,
             hasAgent: !!payload.agent,
             visionModel: visionPayload?.model || '',
@@ -1982,7 +1983,7 @@ const API = {
             ? settings.MULTIMODAL_MESSAGE_INDEX
             : -1;
         const multimodalImage = settings.IMAGE_API_MODE === 'multimodal'
-            ? this.parseImageDataUrl(settings.MULTIMODAL_IMAGE)
+            ? ChatImages.list(settings.MULTIMODAL_IMAGE).length
             : null;
         const targetMessageIndex = multimodalImage && messages[requestedMessageIndex]?.role === 'user'
             ? requestedMessageIndex
@@ -1994,7 +1995,7 @@ const API = {
                 if (!includeImage || !multimodalImage || index !== targetMessageIndex) return { ...message };
                 return { ...message, content: [
                     { type: 'text', text: String(message.content || '') || '请查看这张图片。' },
-                    { type: 'image_url', image_url: { url: settings.MULTIMODAL_IMAGE } }
+                    ...ChatImages.blocks(settings.MULTIMODAL_IMAGE)
                 ] };
             });
             // ★ 原生接口保留完整对话轮次；文字与多模态仅在最后一步转换协议。
@@ -2263,12 +2264,29 @@ const API = {
     // ★★★ 新增：视觉分析专用函数 ★★★
     // 这是一个独立的请求，不使用 chat 函数的配置，而是使用视觉专属配置
     async analyzeImage(base64Image, visionSettings) {
+        // ★ 逐图识别并携带稳定 key；一张失败不会挪动后续描述，停止信号仍传入每次请求。
+        if (Array.isArray(base64Image)) {
+            const descriptions = [];
+            for (const [index, image] of base64Image.entries()) {
+                visionSettings.signal?.throwIfAborted();
+                let description;
+                try { description = await this.analyzeImage(image, visionSettings); }
+                catch (error) {
+                    visionSettings.signal?.throwIfAborted();
+                    console.warn('单张图片识别失败:', error);
+                    description = '（图片识别失败，暂时无法提供内容描述。）';
+                }
+                descriptions.push(visionSettings.imageKeys?.[index]
+                    ? { key: visionSettings.imageKeys[index], description } : description);
+            }
+            return JSON.stringify(descriptions);
+        }
         const { url, key, model, prompt, apiType } = visionSettings;
         const endpoint = ModelApi.resolve(url, apiType, model);
         // ★ 独立识图按选定协议转换图片结构，与 Worker 使用同一套适配，配置原文保持不变。
         const payload = ModelApi.body({ model, messages: [{ role: 'user', content: [
-            { type: 'text', text: prompt || '描述这张图片' },
-            { type: 'image_url', image_url: { url: base64Image } }
+            { type: 'text', text: (prompt || '描述图片内容') + ((prompt || '').includes('如果有多张图片，也请只输出图片的客观内容，不要追加评论和总结') ? '' : '\n如果有多张图片，也请只输出图片的客观内容，不要追加评论和总结') },
+            ...ChatImages.blocks(base64Image)
         ] }], max_tokens: 8190 }, endpoint.type);
         const response = await UsageStats.fetch(endpoint.url, {
             method: 'POST', headers: ModelApi.headers(endpoint.type, key, endpoint),
@@ -2447,8 +2465,6 @@ const UI = {
         uploadBtn: document.getElementById('upload-image-btn'),
         uploadInput: document.getElementById('image-upload-input'),
         previewContainer: document.getElementById('image-preview-container'),
-        previewImg: document.getElementById('image-preview-img'),
-        clearImgBtn: document.getElementById('clear-image-btn'),
 
         // ★★★ 新增发图、视觉预设相关 DOM ★★★
         visionPresetSelect: document.getElementById('vision-preset-select'),
@@ -3762,26 +3778,37 @@ const UI = {
                 // 只标“无文字”的图片气泡：当前所有调用点传的 text 都是空串，
                 // 万一以后出现图文混排气泡，文字气泡的外观不会被一起剥掉。
                 if (!text) wrapper.classList.add('has-image');
-                const imgEl = document.createElement('img');
-                imgEl.src = imageUrl;
-                imgEl.className = 'chat-message-image'; // 使用之前 CSS 定义的类
+                // ★ 同次发送共用图片气泡，逐张预览原图；隐藏和删除沿用整组气泡身份。
+                bubble.classList.add('chat-image-gallery');
+                for (const source of ChatImages.list(imageUrl)) {
+                    if (source === 'expired') {
+                        const placeholder = document.createElement('div');
+                        placeholder.className = 'expired-image-placeholder';
+                        placeholder.textContent = '🍂 部分图片已清理';
+                        bubble.appendChild(placeholder);
+                        continue;
+                    }
+                    const imgEl = document.createElement('img');
+                    imgEl.src = source;
+                    imgEl.className = 'chat-message-image'; // 使用之前 CSS 定义的类
                 
-                // 判断：如果有文本，图片上面要留点空隙
-                const marginTop = text ? '8px' : '0';
-                imgEl.style.marginTop = marginTop;
+                    // 判断：如果有文本，图片上面要留点空隙
+                    const marginTop = text ? '8px' : '0';
+                    imgEl.style.marginTop = marginTop;
 
-                // ★★★ 核心修改：点击事件加判断 ★★★
-                imgEl.onclick = (e) => {
-                    // 如果处于多选模式，什么都不做，让事件冒泡给 chatMsgs 的处理器去处理选中
-                    if (STATE.isSelectMode) return; 
+                    // ★★★ 核心修改：点击事件加判断 ★★★
+                    imgEl.onclick = (e) => {
+                        // 如果处于多选模式，什么都不做，让事件冒泡给 chatMsgs 的处理器去处理选中
+                        if (STATE.isSelectMode) return; 
 
-                    // 否则，阻止冒泡并打开灯箱
-                    e.stopPropagation();
-                    this.openImageLightbox(imageUrl);
-                };
+                        // 否则，阻止冒泡并打开灯箱
+                        e.stopPropagation();
+                        this.openImageLightbox(source);
+                    };
 
 
-                bubble.appendChild(imgEl);
+                    bubble.appendChild(imgEl);
+                }
             }
         }
         
@@ -4053,7 +4080,7 @@ const UI = {
 
             let displayImage = null; 
             if (msg.images && msg.images.length > 0) {
-                displayImage = msg.images[0];
+                displayImage = ChatImages.display(msg);
             } else if (msg.isImageExpired) {
                 displayImage = 'expired'; 
             }
@@ -4126,13 +4153,13 @@ const UI = {
                 group.appendChild(bubbleClone);
             }
 
-            // 第二步：如果有图，在最后单独追加一个【图片气泡】
-            if (displayImage) {
-                const imgPartIndex = messageLayout.sourcePartCount;
+            // ★ 每张图片独立气泡，清理原图后仍使用相同 key 和自己的描述。
+            for (const part of ChatBubbles.imageParts(msg)) {
+                const imgPartIndex = messageLayout.sourcePartCount + part.index;
                 const imgBubble = this.createSingleBubble(
-                    "", sender, senderAvatar, msgTime, historyIndex, false, imgPartIndex, displayImage
+                    "", sender, senderAvatar, msgTime, historyIndex, false, imgPartIndex, part.src || 'expired'
                 );
-                if (hiddenKeys.has(msg.imageBubbleKey) || msg.isHidden) {
+                if (hiddenKeys.has(part.key) || msg.isHidden) {
                     imgBubble.querySelector('.message-bubble').classList.add('is-hidden-bubble');
                 }
                 group.appendChild(imgBubble);
@@ -5141,8 +5168,8 @@ const App = {
                             const imageMsg = pending.userMessageId
                                 ? targetHistory.find(item => item?.messageId === pending.userMessageId)
                                 : targetHistory[pending.userMessageIndex];
-                            if (imageMsg && imageMsg.role === 'user' && imageMsg.images && !imageMsg.image_description) {
-                                imageMsg.image_description = job.image_description;
+                            if (imageMsg && imageMsg.role === 'user' && ChatBubbles.hasImage(imageMsg)) {
+                                ChatBubbles.setImageDescriptions(imageMsg, job.image_description);
                             }
                         }
 
@@ -10807,6 +10834,7 @@ const App = {
         if (!contact) return;
         globalThis.ChatVoiceInput?.cancel();
         this.clearTransientChatErrors(contact);
+        // ★ 沿用原有待发送图片行为：进出私聊不清空图片草稿或预览，发送和手动移除时再清理。
 
         // ★ 用户的模式选择是持久的：线下角色点进来直接进入见面页，线上角色照旧。
         //   只有用户在聊天选项里手动切换才会改模式，这里绝不强制归位成线上。
@@ -11410,7 +11438,8 @@ const App = {
             let currentMomentTurnId = null;
         
             // ★ 判断是否有待发送的图片 (只有非 Reroll 时才处理新图)
-            const hasPendingImage = (STATE.pendingImage && !isReroll);
+            const hasPendingImage = (ChatImages.list(STATE.pendingImage).length > 0 && !isReroll);
+            if (!isReroll && STATE.imageReadToken) { Toast.show('图片正在读取，请稍后发送。', { icon: 'warning' }); return; }
             let currentImageBase64 = null;
 
             // 如果既没文本也没图，且不是reroll，就退出
@@ -11458,16 +11487,10 @@ const App = {
             
                 // ★ 复用本轮原图；若上次在识图阶段停止，没有描述时允许重新识图。
                 // 图片气泡被“向 Ta 隐藏”后不能偷偷重新带回请求，索引规则与渲染/删除保持一致。
-                const needsOriginalImage = requestSettings.IMAGE_API_MODE === 'multimodal'
-                    || (requestSettings.IMAGE_API_MODE === 'separate' && !lastUserMsg.image_description);
-                if (needsOriginalImage && Array.isArray(lastUserMsg.images) && lastUserMsg.images[0]) {
-                    const imagePartIndex = HistoryVisibility.getTextParagraphs(lastUserMsg).length;
-                    const hiddenIndices = Array.isArray(lastUserMsg.hiddenIndices) ? lastUserMsg.hiddenIndices : [];
-                    if (!hiddenIndices.includes(imagePartIndex)) {
-                        currentImageBase64 = lastUserMsg.images[0];
-                    }
-                }
-            
+                const candidates = ChatBubbles.visibleImages(lastUserMsg).filter(part => part.src &&
+                    (requestSettings.IMAGE_API_MODE === 'multimodal' || !part.description));
+                if (candidates.length) currentImageBase64 = candidates.map(part => part.src);
+
                 // 记录最近的 AI 回复；只有新回复成功后才作废旧回复及其待确认操作。
                 // ★ 只记录替换目标，失败/切屏时旧回复仍完整保留；成功后再按身份替换。
                 const removedAssistantMessages = [];
@@ -11498,7 +11521,7 @@ const App = {
                     eventAt: Date.now(),
                     recordedAt: Date.now(),
                     momentInjectionTurnId,
-                    images: currentImageBase64 ? [currentImageBase64] : null,
+                    images: currentImageBase64 ? ChatImages.list(currentImageBase64) : null,
                     image_description: null
                 };
                 ChatBubbles.ensure(newUserMsg);
@@ -11542,13 +11565,10 @@ const App = {
                 // 删除了原本这里的 else if (hasPendingImage) {...} 
                 // 因为它和下面的逻辑重复，会导致纯图发送时出现两个气泡
 
-                // 2.2 ★★★ 统一渲染图片气泡 ★★★
-                // 无论是“纯图”还是“文+图”，图片都由此处统一生成
-                if (currentImageBase64) {
-                    // 这是一个只有图的气泡
-                    // 注意：index 使用 paragraphs.length，这样如果上面有文本，图片的 index 就是接在文本后面的
+                // ★ 同次发送仍是一条消息，每张图片有独立的 key、菜单和多选身份。
+                for (const part of ChatBubbles.imageParts(newUserMsg)) {
                     const imgBubble = UI.createSingleBubble(
-                        "", 'user', userAvatar, timestamp, currentMsgIndex, true, paragraphs.length, currentImageBase64,
+                        "", 'user', userAvatar, timestamp, currentMsgIndex, true, paragraphs.length + part.index, part.src,
                         false, false, newUserMsg
                     );
                     group.appendChild(imgBubble);
@@ -11568,18 +11588,15 @@ const App = {
                 if (window.innerWidth < 800) UI.els.input.blur();
 
                 // ★ 先裁剪旧图；直连识图可能被停止，先把已经上屏的原消息和图片落库。
-                let imgCount = newUserMsg.images ? 1 : 0;
-                for (let i = currentMsgIndex - 1; i >= 0; i--) {
-                    if (contact.history[i].images?.length && ++imgCount > 3) {
-                        contact.history[i].images = null;
-                        contact.history[i].isImageExpired = true;
-                    }
-                }
+                if (ChatImages.prune(contact.history)) UI.renderChatHistory(contact, false, true);
             }
 
             // ★★★ 独立识图：新发的图和上次还没识完的原图共用取消信号 ★★★
             if (currentImageBase64 && requestSettings.IMAGE_API_MODE === 'separate') {
                 const visionSettings = this.buildChatVisionSettings(signal);
+                const imageParts = ChatBubbles.visibleImages(agentUserMessage).filter(part => part.src &&
+                    (requestSettings.IMAGE_API_MODE === 'multimodal' || !part.description));
+                visionSettings.imageKeys = imageParts.map(part => part.key);
 
                 if (usingAsyncBackend) {
                     // ★ 后台识图：
@@ -11588,6 +11605,7 @@ const App = {
                     const visionAuthMode = requestSettings.ASYNC_BACKEND_KEY_MODE || 'client_key';
                     requestSettings.ASYNC_BACKEND_VISION = {
                         image: currentImageBase64,
+                        imageKeys: visionSettings.imageKeys,
                         url: visionSettings.url,
                         key: visionAuthMode === 'server_secret' ? '' : visionSettings.key,
                         model: visionSettings.model,
@@ -11615,7 +11633,7 @@ const App = {
                     }
                     // ★ 停止后保留原图；只有仍在等待的这轮才回填识图结果。
                     signal.throwIfAborted();
-                    agentUserMessage.image_description = imageDescription || null;
+                    ChatBubbles.setImageDescriptions(agentUserMessage, imageDescription || '');
                 }
             }
 
@@ -11989,8 +12007,8 @@ const App = {
                 const imageMsg = stableUserMessageId
                     ? contact.history.find(item => item?.messageId === stableUserMessageId)
                     : contact.history[asyncUserMessageIndex];
-                if (imageMsg && imageMsg.role === 'user' && imageMsg.images && !imageMsg.image_description) {
-                    imageMsg.image_description = asyncImageDescription;
+                if (imageMsg && imageMsg.role === 'user' && ChatBubbles.hasImage(imageMsg)) {
+                    ChatBubbles.setImageDescriptions(imageMsg, asyncImageDescription);
                 }
             }
 
@@ -12975,7 +12993,7 @@ const App = {
         }
 
         if (UI.els.settingVisionPrompt) {
-            UI.els.settingVisionPrompt.value = s.VISION_PROMPT || '请详细地描述这张图片的内容。不要发表评论，只需客观描述。';
+            UI.els.settingVisionPrompt.value = s.VISION_PROMPT || CONFIG.DEFAULT.VISION_PROMPT;
         }
 
         UI.renderVisionPresetMenu(); 
@@ -14036,10 +14054,7 @@ const App = {
         // ★ 复制也从 key 找正文；过期图片和思考气泡无需依赖 DOM 中的 img 标签。
         const fullText = targets.map(({ message, partIndex }) => {
             if (partIndex === 'thought') return `[思考过程]\n${cleanMarkdownForCopy(ChatBubbles.parse(message).thought)}`;
-            if (partIndex === message.bubbleIds.length) {
-                return message.image_description ? `[图片描述: ${message.image_description}]`
-                    : message.isImageExpired ? '[图片（原图已清理）]' : '[图片]';
-            }
+            if (ChatBubbles.imageAt(message, partIndex)) return ChatBubbles.imageCopyText(message, partIndex);
             return cleanMarkdownForCopy(ChatBubbles.parse(message).parts[partIndex]);
         }).filter(Boolean).join('\n\n');
 
@@ -17011,27 +17026,31 @@ const App = {
         });
 
         // 2. 监听文件选择
-        UI.els.uploadInput.addEventListener('change', async (e) => {
-            if (e.target.files && e.target.files[0]) {
-                const file = e.target.files[0];
-                // 压缩图片逻辑 (为了节省 Token 和 存储) - 这里先直接读 base64
-                // 实际建议这里加一个压缩步骤，把图片压到 1024px 以下
-                const base64 = await this.readFile(file);
-                
-                STATE.pendingImage = base64; // 存入状态
-                
-                // 显示预览
-                UI.els.previewImg.src = base64;
-                UI.els.previewContainer.style.display = 'block';
-                UI.els.input.focus();
-            }
+        // ★ 页面切换不打断本地文件读取；只在移除图片或重新选择时废弃旧批次。
+        const renderImages = () => ChatImages.preview(UI.els.previewContainer, ChatImages.list(STATE.pendingImage), index => {
+            STATE.imageReadToken = null;
+            const images = ChatImages.list(STATE.pendingImage);
+            images.splice(index, 1);
+            STATE.pendingImage = images.length ? images : null;
+            renderImages();
         });
-
-        // 3. 清除图片
-        UI.els.clearImgBtn.addEventListener('click', () => {
-            STATE.pendingImage = null;
-            UI.els.uploadInput.value = ''; // 清空 input 防止选同一张不触发 change
-            UI.els.previewContainer.style.display = 'none';
+        UI.els.uploadInput.addEventListener('change', async (e) => {
+            const token = {}, contactId = STATE.currentContactId;
+            STATE.imageReadToken = token;
+            const files = Array.from(e.target.files || []);
+            e.target.value = '';
+            try {
+                const images = await ChatImages.append(ChatImages.list(STATE.pendingImage), files, file => this.readFile(file));
+                if (STATE.imageReadToken !== token) return;
+                STATE.pendingImage = images.length ? images : null;
+                renderImages();
+                // ★ 离开页面后仍接收预览数据，但不抢走当前页面的输入焦点。
+                if (this.isViewingContactChat(contactId)) UI.els.input.focus();
+            } catch (error) {
+                if (STATE.imageReadToken === token) Toast.show(error.message || '无法读取图片。', { icon: 'warning' });
+            } finally {
+                if (STATE.imageReadToken === token) STATE.imageReadToken = null;
+            }
         });
 
         // --- 新增：绑定视觉设置区域的按钮 ---
