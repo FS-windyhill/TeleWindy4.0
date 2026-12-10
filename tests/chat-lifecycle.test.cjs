@@ -500,3 +500,48 @@ test('线上临时隐藏同样不改历史，恢复动作只刷新所属角色�
     assert.equal(renders, 1); assert.equal(h.UI.getRerollPreviewIds(h.contact).size, 0);
     assert.equal(h.contact.history.at(-1).content, '原回复');
 });
+
+for (const count of [1, 3]) for (const text of ['', '文字配图'])
+for (const mode of ['separate', 'multimodal']) for (const strategy of ['strict_recent', 'cache_friendly'])
+for (const reroll of [false, true]) {
+    test(`私聊后台 ${mode} ${strategy} ${count}图 ${text || '纯图'} ${reroll ? '重试' : '新发'} 保留当前 user 和图片挂载位置`, async () => {
+        const h = harness();
+        h.contact.chatMode = 'online';
+        const pictures = Array.from({ length: count }, () => 'data:image/png;base64,YQ==');
+        // ★ 模拟截图中的情形：旧对话以 assistant 结束，当前纯图若被窗口丢掉，Worker 就会失去 user 回填位置。
+        h.contact.history = [
+            { role: 'user', messageId: 'previous-user', content: '之前的聊天' },
+            { role: 'assistant', messageId: 'previous-assistant', content: '之前的回复' },
+            ...(reroll ? [{ role: 'user', messageId: 'image-user', content: text, images: pictures }] : [])
+        ];
+        if (!reroll) {
+            h.state.pendingImage = pictures;
+            h.input.value = text;
+            h.context.parseCustomMarkdown = value => value;
+            h.context.document = { createElement: () => ({ dataset: {}, appendChild() {} }) };
+            h.context.splitMessageIntoBubbleParts = value => h.context.ChatBubbles.split(value);
+            Object.assign(h.UI, { getUserAvatar: () => '🙂', createSingleBubble: () => ({}),
+                appendChatMessageGroup() {}, scrollToBottom() {} });
+            h.UI.els.previewContainer = { style: {} };
+            h.context.ProactiveMessages.onUserMessage = async () => {};
+        }
+        h.app.buildChatRequestSettings = () => ({ CONTEXT_LIMIT: 5, IMAGE_API_MODE: mode, HISTORY_WINDOW_STRATEGY: strategy });
+        h.API.shouldUseAsyncBackend = () => true;
+        Object.assign(h.app, { buildAgentCapabilityPrompt: () => '', async consumeWorkerPostAgentResult() {},
+            discardAgentConfirmationsForMessages() {}, markContactIncomingMessage() {}, refreshDesktopUnreadDotsIfNeeded() {} });
+        Object.assign(h.context.Pomodoro, { async tick() {}, context: () => ({}) });
+        let captured;
+        h.API.chat = async (messages, settings) => { captured = { messages, settings }; throw Error('测试到发出请求为止'); };
+        await h.app.handleSend(reroll);
+        assert.ok(captured, '必须实际进入主请求入口');
+        const { messages, settings } = captured;
+        assert.equal(messages[settings.ASYNC_BACKEND_REQUEST_USER_MESSAGE_INDEX]?.role, 'user');
+        if (mode === 'separate') {
+            assert.equal(settings.ASYNC_BACKEND_VISION.image.length, count);
+            assert.equal(settings.ASYNC_BACKEND_VISION.imageKeys.length, count);
+        } else {
+            assert.equal(messages[settings.MULTIMODAL_MESSAGE_INDEX]?.role, 'user');
+            assert.equal(settings.MULTIMODAL_IMAGE.length, count);
+        }
+    });
+}

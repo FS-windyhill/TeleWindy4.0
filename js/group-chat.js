@@ -944,7 +944,7 @@ const GroupChat = {
         if (API.shouldUseAsyncBackend(settings)) {
             const authMode = settings.ASYNC_BACKEND_KEY_MODE || 'client_key';
             settings.ASYNC_BACKEND_VISION = {
-                image, imageKeys: vision.imageKeys, url: vision.url, model: vision.model, prompt: vision.prompt,
+                image, imageKeys: vision.imageKeys, apiType: vision.apiType, url: vision.url, model: vision.model, prompt: vision.prompt,
                 key: authMode === 'server_secret' ? '' : vision.key, auth_mode: authMode
             };
             return { sentAt: message.sentAt, attached: false };

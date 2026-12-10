@@ -160,3 +160,10 @@ test('保存文字和视觉预设时保留地址原文，并分别保存接口�
     assert.equal(state.settings.VISION_PRESETS[0].apiType, 'gemini');
     assert.equal(els.settingUrl.value, state.settings.API_PRESETS[0].url);
 });
+
+test('手机诊断日志展示 Worker 返回的具体失败原因，并隐藏常见 Key', () => {
+    const { api } = harness({});
+    assert.match(api.describeAsyncBackendEvent('job_run_error', { error: 'vision_user_message_missing' }), /vision_user_message_missing/);
+    assert.match(api.describeAsyncBackendEvent('vision_analyze_failed', { error: 'vision_upstream_401' }), /vision_upstream_401/);
+    assert.doesNotMatch(api.describeAsyncBackendEvent('job_run_error', { error: 'Bearer secret-token sk-private-key' }), /secret-token|sk-private-key/);
+});

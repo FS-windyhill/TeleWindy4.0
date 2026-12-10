@@ -140,3 +140,41 @@ test('外部路由不允许伪造 replace-message 回填', async () => {
         new Request('https://worker.local/proactive/install%3Achar/replace-message', { method: 'POST', headers: { Authorization: 'Bearer worker-test-token' }, body: '{}' }), env);
     assert.equal(response.status, 404);
 });
+
+// ★ 图片回归必须走实际任务创建和执行链路，不能只单测识图函数。
+for (const count of [1, 3]) for (const mode of ['separate', 'multimodal']) {
+    test(`Worker ${mode} ${count}张图从创建到最终结果完整执行`, async () => {
+        const { env, stores, payloads } = environment();
+        const pictures = Array.from({ length: count }, () => 'data:image/png;base64,YQ==');
+        const keys = pictures.map((_, index) => 'picture-' + index);
+        const messages = [{ role: 'system', content: '人设' }, { role: 'user', content: mode === 'multimodal'
+            ? [{ type: 'text', text: '请看图' }, ...pictures.map(url => ({ type: 'image_url', image_url: { url } }))]
+            : '[用户发送了一张图片]' }];
+        const response = await createJob(new Request('https://worker.local/jobs', { method: 'POST', body: JSON.stringify({
+            api_url: 'https://api.example.com/v1/chat/completions', api_key: 'key', model: 'main', messages,
+            request_user_message_index: 1,
+            vision: mode === 'separate' ? { image: pictures, image_keys: keys,
+                url: 'https://vision.example.com/v1/chat/completions', key: 'vision-key', model: 'vision' } : null
+        }) }), env);
+        assert.equal(response.status, 202);
+        const { jobId } = await response.json();
+        const body = [...payloads.values()].map(JSON.parse)[0];
+        const requests = [];
+        const previous = globalThis.fetch;
+        globalThis.fetch = async (_url, options) => {
+            const payload = JSON.parse(options.body); requests.push(payload);
+            return Response.json({ choices: [{ message: { content: payload.model === 'vision' ? '客观图片内容' : '正常回复' } }],
+                usage: { prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 2 } } });
+        };
+        try { await runJob(jobId, body, env); } finally { globalThis.fetch = previous; }
+        const job = await stores.get(jobId).get('job');
+        assert.equal(job.status, 'done', JSON.stringify(job.events));
+        assert.equal(job.result, '正常回复');
+        if (mode === 'separate') {
+            assert.equal(requests.length, count + 1);
+            assert.deepEqual(JSON.parse(job.image_description), keys.map(key => ({ key, description: '客观图片内容' })));
+            assert.equal(job.vision_usage.usage.prompt_tokens, count * 10);
+            assert.equal(job.vision_usage.usage.prompt_tokens_details.cached_tokens, count * 2);
+        } else assert.equal(requests[0].messages[1].content.filter(block => block.type === 'image_url').length, count);
+    });
+}

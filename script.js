@@ -1021,7 +1021,13 @@ const API = {
             agent_todo_stage_done: '后台 TODO 管理结果已提前同步',
             agent_todo_stage_failed: '后台 TODO 管理提前同步失败，已跳过'
         };
-        return map[code] || `后台事件：${code}`;
+        const message = map[code] || `后台事件：${code}`;
+        if (['job_run_error', 'job_consume_error', 'job_upstream_failed', 'vision_analyze_failed'].includes(code) && detail.error) {
+            // ★ 日志字段来自 Worker 的脱敏输出，再限长并遮盖常见 Key；渲染层继续做 HTML 转义。
+            const reason = String(detail.error).replace(/Bearer\s+\S+|sk-[A-Za-z0-9_-]+/gi, '[密钥已省略]').slice(0, 300);
+            return `${message}：${reason}`;
+        }
+        return message;
     },
 
     async chatViaAsyncBackend(messages, settings) {
@@ -11020,7 +11026,11 @@ const App = {
             });
         const isAiVisibleRecord = (record) => !!HistoryVisibility.buildVisibleMessage(record.msg, {
             preserveTimestamp: true,
-            includeImageDescription: true
+            includeImageDescription: true,
+            // ★ 当前纯图片必须从筛选窗口时就保留 user 位置：后台识图尚无描述，不能先过滤再尝试回填。
+            // 只为本轮消息保留占位；隐藏图片仍由统一可见性规则剔除，历史原图不会额外进入请求。
+            preserveImagePlaceholder: !!requestSettings.ASYNC_BACKEND_USER_MESSAGE_ID
+                && record.msg?.messageId === requestSettings.ASYNC_BACKEND_USER_MESSAGE_ID
         });
         if (strategy === 'strict_recent') {
             const visibleRecords = eligibleRecords.filter(isAiVisibleRecord);
@@ -11606,6 +11616,7 @@ const App = {
                     requestSettings.ASYNC_BACKEND_VISION = {
                         image: currentImageBase64,
                         imageKeys: visionSettings.imageKeys,
+                        apiType: visionSettings.apiType,
                         url: visionSettings.url,
                         key: visionAuthMode === 'server_secret' ? '' : visionSettings.key,
                         model: visionSettings.model,
