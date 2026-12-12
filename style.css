@@ -10180,7 +10180,7 @@ body.dark-mode .character-memory-tab.active {
 
 .character-memory-item {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) repeat(4, auto);
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 8px;
     min-height: 38px;
@@ -10189,6 +10189,13 @@ body.dark-mode .character-memory-tab.active {
 
     background: rgb(255 255 255 / 38%);
     border: 1px solid rgba(100, 100, 100, 0.2);
+}
+
+/* ★ 单条记忆的操作独立排成两行两列，给正文留出宽度；手机端也沿用同一布局。 */
+.character-memory-item-actions {
+    display: grid;
+    grid-template-columns: repeat(2, 30px);
+    gap: 6px;
 }
 
 body.dark-mode .character-memory-item {
@@ -10344,7 +10351,6 @@ body.dark-mode .character-memory-date {
     }
 
     .character-memory-item {
-        grid-template-columns: minmax(0, 1fr) repeat(4, 30px);
         padding: 8px;
     }
 }
