@@ -54,6 +54,20 @@ test('仅累计今天以前非空且合法的不同日期，重复条目合并�
     assert.equal(h.impression.pending(h.memory, new Date(2020, 0, 10)).length, 1);
 });
 
+test('已取消记忆不进入印象材料，整天取消不累计日期，恢复后重新参与', async () => {
+    const h = setup();
+    h.add(1, '正常记忆');
+    const cancelled = { text: '不愿送给 AI 的内容', cancelled: true, alwaysInject: true };
+    h.memory.records[0].memories.push(cancelled);
+    h.memory.records.push({ dateKey: '2020-01-02', memories: [cancelled] });
+    assert.equal(h.impression.snapshot(h.memory).length, 1);
+    assert.equal(await h.impression.generate('char1', { full: true }), true);
+    assert.match(JSON.stringify(h.requests), /正常记忆/);
+    assert.doesNotMatch(JSON.stringify(h.requests), /不愿送给 AI/);
+    cancelled.cancelled = false;
+    assert.equal(h.impression.pending(h.memory).length, 2);
+});
+
 test('跨过空白月不增加计数，五个新记忆日才自动更新，重复检查只调用一次', async () => {
     const h = setup();
     h.value.text = '旧印象';

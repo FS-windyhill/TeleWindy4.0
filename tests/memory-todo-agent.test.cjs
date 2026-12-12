@@ -80,11 +80,12 @@ test('每日记忆生成入口只保存正式总结，解析思考失败时保�
             { role: 'user', content: '今天一起看了电影', timestamp: dateKey + ' 12:00' }
         ] }];
         const record = memory.ensureRecord(memory.ensureMemory('daily'), dateKey);
-        record.memories = [{ text: '已有记忆' }, { text: '手动记忆', createdManually: true }];
+        record.memories = [{ text: '已有记忆' }, { text: '手动记忆', createdManually: true },
+            { text: '已取消记忆', cancelled: true, alwaysInject: true }];
         record.comment = '已有寄语';
         const draft = '<think>```json\n{"memories":["草稿记忆"]}\n```';
         context.API = { async chat() {
-            return truncated ? draft : draft + '</think>\n{"memories":["正式记忆"],"comment":"正式寄语"}';
+            return truncated ? draft : draft + '</think>\n{"memories":["正式记忆","已取消记忆"],"comment":"正式寄语"}';
         } };
         let saved;
         context.Storage = { async saveCharacterMemories() { saved = JSON.parse(JSON.stringify(record)); } };
@@ -96,11 +97,58 @@ test('每日记忆生成入口只保存正式总结，解析思考失败时保�
         });
         assert.equal(await app.generateCharacterMemory('daily', dateKey, { silent: true }), !truncated);
         assert.deepEqual(saved.memories.map(item => item.text), truncated
-            ? ['已有记忆', '手动记忆'] : ['正式记忆', '手动记忆']);
+            ? ['已有记忆', '手动记忆', '已取消记忆'] : ['正式记忆', '手动记忆', '已取消记忆']);
+        assert.equal(saved.memories.at(-1).cancelled, true); // 重总结同文条目也不能恢复注入。
         assert.equal(saved.comment, truncated ? '已有寄语' : '正式寄语');
         assert.equal(saved.isGenerating, false);
         if (truncated) assert.match(saved.error, /思考标签未闭合/);
     }
+});
+
+// ★ cancel 必须贯穿真实按钮操作、保存、视图和聊天注入，不能只在 UI 上划线。
+test('取消记忆保留原文与星标、保存后排除注入，再次点击恢复', async () => {
+    const { STATE, context, memory } = harness();
+    STATE.currentMemoryContactId = 'cancel-test';
+    const data = memory.ensureMemory(STATE.currentMemoryContactId);
+    data.enabled = true;
+    data.injectDays = 1;
+    const record = memory.ensureRecord(data, '2026-11-08');
+    const item = { id: 'hidden', text: '暂时不想给 AI 看的记忆', alwaysInject: true };
+    record.memories.push(item);
+    memory.ensureRecord(data, record.dateKey);
+    assert.equal(item.cancelled, false); // 旧记录无需数据库迁移。
+    data.records.push({ dateKey: '2026-11-01', memories: ['更早的记忆'] });
+    let saved;
+    context.Storage = { async saveCharacterMemories() { saved = JSON.parse(JSON.stringify(data)); } };
+    context.document = { createElement: () => ({ dataset: {} }) };
+    const app = methods(context, [
+        ['    async toggleMemoryItemCancelled(', '    async toggleMemoryItemPin('],
+        ['    createCharacterMemoryCard(', '    renderCharacterMemoryDetail('],
+        ['    getCharacterMemoryDetailRecords(', '    createCharacterMemoryCard(']
+    ]);
+    Object.assign(app, { renderCharacterMemoryDetail() {}, renderCharacterMemoryList() {},
+        escapeHtml: text => text, matchesSearch: () => true, renderSearchableText: text => text });
+    await app.toggleMemoryItemCancelled(record.dateKey, item.id);
+    assert.equal(saved.records[0].memories[0].cancelled, true);
+    assert.equal(item.alwaysInject, true);
+    assert.equal(record.memories[0], item);
+    assert.equal(item.text, '暂时不想给 AI 看的记忆');
+    const now = new Date(2026, 10, 14);
+    assert.doesNotMatch(memory.buildChatPrompt(data.charId, now), /暂时不想/);
+    assert.deepEqual(Array.from(memory.getInjectRecords(data, now), r => r.dateKey), ['2026-11-01']);
+    STATE.characterMemoryViewMode = 'all';
+    assert.equal(app.getCharacterMemoryDetailRecords(data).length, 2);
+    STATE.characterMemoryViewMode = 'injected';
+    assert.equal(app.getCharacterMemoryDetailRecords(data).some(r => r.memories.includes(item)), false);
+    const card = app.createCharacterMemoryCard(record);
+    assert.match(card.innerHTML, /character-memory-item cancelled/);
+    assert.match(card.innerHTML, /character-memory-cancel-btn active/);
+    assert.match(card.innerHTML, /恢复记忆/);
+    assert.doesNotMatch(card.innerHTML, /heart-note-cancel-btn/);
+    await app.toggleMemoryItemCancelled(record.dateKey, item.id);
+    assert.equal(saved.records[0].memories[0].cancelled, false);
+    assert.match(memory.buildChatPrompt(data.charId, now), /暂时不想/);
+    assert.doesNotMatch(app.createCharacterMemoryCard(record).innerHTML, /character-memory-item cancelled/);
 });
 
 test('近期待办超过80项仍完整保留，ID 不被复述名称或猜测日期筛掉，无效 ID 不猜目标', () => {

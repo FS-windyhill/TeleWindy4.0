@@ -33,6 +33,8 @@ const MemoryImpression = {
             if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || date >= today
                 || CharacterMemory.toDateKey(CharacterMemory.fromDateKey(date)) !== date) return;
             const texts = (Array.isArray(record.memories) ? record.memories : [])
+                // ★ 取消的记忆也不再作为印象归纳材料，避免从另一条请求入口送给 AI。
+                .filter(item => item?.cancelled !== true)
                 .map(item => CharacterMemory.normalizeMemoryText(typeof item === 'string' ? item : item?.text || ''))
                 .filter(Boolean);
             if (texts.length) dates.set(date, [...(dates.get(date) || []), ...texts]);

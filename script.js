@@ -9806,8 +9806,9 @@ const App = {
         // 只筛选展示副本，操作仍绑定原始 id，不能用筛选后的序号定位记忆。
         const items = (record.memories || []).filter(item => this.matchesSearch(item.text, keyword)).map(item => {
             const alwaysInject = item && typeof item === 'object' && item.alwaysInject === true;
+            const cancelled = item?.cancelled === true;
             return `
-                <div class="character-memory-item" data-id="${this.escapeHtml(item.id)}">
+                <div class="character-memory-item${cancelled ? ' cancelled' : ''}" data-id="${this.escapeHtml(item.id)}">
                     <div class="character-memory-text">${this.renderSearchableText(item.text || '', keyword)}</div>
                     <button type="button" class="character-memory-icon-btn character-memory-pin-btn${alwaysInject ? ' active' : ''}" data-action="toggle-memory-pin" title="${alwaysInject ? '取消长期记住' : '长期记住'}" aria-pressed="${alwaysInject ? 'true' : 'false'}">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -9815,6 +9816,7 @@ const App = {
                             <path class="character-memory-pin-shape" d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path>
                         </svg>
                     </button>
+                    <button type="button" class="character-memory-icon-btn character-memory-cancel-btn${cancelled ? ' active' : ''}" data-action="cancel-memory-item" title="${cancelled ? '恢复记忆' : '取消记忆（停止注入）'}" aria-label="${cancelled ? '恢复记忆' : '取消记忆（停止注入）'}" aria-pressed="${cancelled ? 'true' : 'false'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 8.5v7"/><path d="M14.5 8.5v7"/></svg></button>
                     <button type="button" class="character-memory-icon-btn" data-action="edit-memory-item" title="修改记忆">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
                     </button>
@@ -10001,9 +10003,11 @@ const App = {
                 const rawText = await API.chat(messages, settings);
                 const parsed = CharacterMemory.parseAiMemory(rawText);
 
-                // ★ AI 重新总结只替换 AI 记忆，用户亲手补进来的内容必须留下来。
-                const manualMemories = (record.memories || []).filter(item => item?.createdManually === true);
-                record.memories = [...parsed.memories, ...manualMemories];
+                // ★ 重总结保留手动和已取消的记忆；同文新条目不能绕过用户的取消状态。
+                const retainedMemories = (record.memories || []).filter(item => item?.createdManually === true || item?.cancelled === true);
+                const cancelledTexts = new Set(retainedMemories.filter(item => item.cancelled === true)
+                    .map(item => CharacterMemory.normalizeMemoryText(item.text)));
+                record.memories = [...parsed.memories.filter(item => !cancelledTexts.has(item.text)), ...retainedMemories];
                 record.comment = parsed.comment;
                 record.generatedAt = new Date().toISOString();
                 record.updatedAt = Date.now();
@@ -10154,6 +10158,7 @@ const App = {
                 id: `memory_item_${Date.now()}_manual`,
                 text,
                 alwaysInject: false,
+                cancelled: false,
                 userEdited: true,
                 createdManually: true,
                 updatedAt: Date.now()
@@ -10182,6 +10187,22 @@ const App = {
         if (!confirm('确定要删除这条记忆吗？')) return;
 
         record.memories = (record.memories || []).filter(item => item.id !== itemId);
+        record.updatedAt = Date.now();
+        memory.updatedAt = Date.now();
+        await Storage.saveCharacterMemories();
+        this.renderCharacterMemoryDetail();
+        this.renderCharacterMemoryList();
+    },
+
+    async toggleMemoryItemCancelled(dateKey, itemId) {
+        const memory = CharacterMemory.getMemory(STATE.currentMemoryContactId);
+        const record = CharacterMemory.getRecord(memory, dateKey);
+        const item = record?.memories?.find(entry => entry.id === itemId);
+        if (!item || typeof item !== 'object') return;
+
+        // ★ 与心笺一致：只切换取消状态，不删除原文；恢复后继续沿用原来的长期记住设置。
+        item.cancelled = item.cancelled !== true;
+        item.updatedAt = Date.now();
         record.updatedAt = Date.now();
         memory.updatedAt = Date.now();
         await Storage.saveCharacterMemories();
@@ -17698,6 +17719,8 @@ const App = {
                 this.openAddMemoryItemModal(dateKey);
             } else if (actionEl.dataset.action === 'toggle-memory-pin' && itemEl?.dataset.id) {
                 this.toggleMemoryItemPin(dateKey, itemEl.dataset.id);
+            } else if (actionEl.dataset.action === 'cancel-memory-item' && itemEl?.dataset.id) {
+                this.toggleMemoryItemCancelled(dateKey, itemEl.dataset.id);
             } else if (actionEl.dataset.action === 'edit-memory-item' && itemEl?.dataset.id) {
                 this.openMemoryItemModal(dateKey, itemEl.dataset.id);
             } else if (actionEl.dataset.action === 'delete-memory-item' && itemEl?.dataset.id) {

@@ -108,7 +108,10 @@ const CharacterMemory = {
         }
         if (!Array.isArray(record.memories)) record.memories = [];
         record.memories.forEach(item => {
-            if (item && typeof item === 'object' && item.alwaysInject !== true) item.alwaysInject = false;
+            if (!item || typeof item !== 'object') return;
+            if (item.alwaysInject !== true) item.alwaysInject = false;
+            // ★ 兼容旧记忆；取消保留原文与长期记住状态，只控制 AI 可见性。
+            item.cancelled = item.cancelled === true;
         });
         return record;
     },
@@ -222,6 +225,7 @@ const CharacterMemory = {
                     id: item?.id || `memory_item_${Date.now()}_${index}`,
                     text,
                     alwaysInject: item?.alwaysInject === true,
+                    cancelled: false,
                     updatedAt: Date.now()
                 };
             })
@@ -268,13 +272,14 @@ const CharacterMemory = {
         if (!memory || memory.enabled !== true) return [];
         const injectDays = Math.max(1, Number.parseInt(memory.injectDays, 10) || this.defaultInjectDays);
         const todayKey = this.getTodayKey(now);
-        // ★ 先去掉空文本，再按有内容的日期计数；断聊的自然日不占注入名额。
+        // ★ 先去掉已取消和空文本，再按有内容的日期计数；整天取消后不占注入名额。
         const records = (memory.records || [])
             .filter(record => record && /^\d{4}-\d{2}-\d{2}$/.test(record.dateKey)
                 && this.toDateKey(this.fromDateKey(record.dateKey)) === record.dateKey)
             .map(record => ({
                 ...record,
                 memories: (Array.isArray(record.memories) ? record.memories : [])
+                    .filter(item => item?.cancelled !== true)
                     .filter(item => String(typeof item === 'string' ? item : item?.text || '').trim())
             }))
             .filter(record => record.memories.length);
