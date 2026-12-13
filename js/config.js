@@ -55,6 +55,10 @@ const CONFIG = {
     // ★ 每个角色本地只保留最近 10 条番茄钟发言；这里即使改成 100，实际也最多只能注入 10 条。
     POMODORO_SPEECH_CONTEXT_COUNT: 3,
 
+    // ★ 论坛回帖临时注入独立计数，设为 0 立即关闭。
+    FORUM_INJECT_COUNT: 3,
+    FORUM_RECENT_REPLY_LIMIT: 5,
+
     CHAT_PAGE_SIZE: 15,
     MOMENTS_PAGE_SIZE: 15, // 心迹分页数
     GIST_ID_KEY: 'telewindy-gist-id',

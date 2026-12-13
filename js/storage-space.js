@@ -2,8 +2,8 @@
 // 存储空间管理：统计现有 IndexedDB 数据，按联系人清理聊天原图
 // =========================================
 const StorageSpace = {
-    colors: ['#8b75df', '#70b9d2', '#efad78', '#80bf9d', '#d39ab9'],
-    labels: ['聊天图片', '聊天文字', '其他图片', '其他文字', '设置及其他'],
+    colors: ['#8b75df', '#70b9d2', '#efad78', '#80bf9d', '#d39ab9', '#baa76b'],
+    labels: ['聊天图片', '聊天文字', '其他图片', '其他文字', '设置及其他', '兴趣论坛'],
     selectedSlice: null,
     scanning: false,
     rescanRequested: false,
@@ -38,7 +38,7 @@ const StorageSpace = {
 
     // ★ 老数据无需迁移：直接遍历已有 objectStore；联系人消息单独拆成聊天图片和聊天文字。
     async scan() {
-        const totals = [0, 0, 0, 0, 0];
+        const totals = [0, 0, 0, 0, 0, 0];
         const db = await DB.open();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(DB.storeName, 'readonly');
@@ -48,7 +48,10 @@ const StorageSpace = {
                 if (!cursor) return;
                 const value = cursor.value;
                 const recordBytes = this.bytes(value);
-                if (cursor.key === CONFIG.STORAGE_KEY && Array.isArray(value)) {
+                // ★ 论坛专用键单列，不再计入其他文字或图片。
+                if (String(cursor.key).startsWith('TW_FORUM_V1:')) {
+                    totals[5] += recordBytes;
+                } else if (cursor.key === CONFIG.STORAGE_KEY && Array.isArray(value)) {
                     let messageBytes = 0;
                     let otherImages = 0;
                     value.forEach(contact => {

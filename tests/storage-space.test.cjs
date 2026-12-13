@@ -55,7 +55,8 @@ test('旧聊天图片能直接计入大小，远程图片地址不按本地原�
 test('首次扫描已有 IndexedDB 记录，饼图分类之和等于数据总估算值', async () => {
     const image = 'data:image/png;base64,YQ==';
     const contacts = [{ id: 'a', avatar: '🙂', history: [{ role: 'user', content: '旧消息', images: [image], image_description: '猫' }] }];
-    const records = [['contacts', contacts], ['settings', { theme: 'dark' }]];
+    const forum = { title: '旧帖', body: '这段文字只应计入兴趣论坛' };
+    const records = [['contacts', contacts], ['settings', { theme: 'dark' }], ['TW_FORUM_V1:b:post:p', forum]];
     const { manager, context } = createManager({ contacts });
     context.DB.open = async () => ({
         transaction() {
@@ -80,6 +81,7 @@ test('首次扫描已有 IndexedDB 记录，饼图分类之和等于数据总估
     const totals = await manager.scan();
     assert.equal(totals[0], manager.bytes(image));
     assert.ok(totals[1] > 0);
+    assert.equal(totals[manager.labels.indexOf('兴趣论坛')], manager.bytes(forum));
     assert.equal(totals.reduce((sum, value) => sum + value, 0), records.reduce((sum, [, value]) => sum + manager.bytes(value), 0));
 });
 

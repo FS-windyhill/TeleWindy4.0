@@ -1255,11 +1255,13 @@ body.dark-mode button#btn-close-m-write.cancel-btn{
     gap: 20px;
 }
 .danger-btn,
+.forum-danger-zone > .danger-btn,
 .group-modal-danger-button {
     background: #ff3a3a; color: #ffffff; border: 1px solid rgb(255, 0, 0);
     padding: 5px; border-radius: 8px; font-size: 0.9rem; cursor: pointer; width: 100%;
 }
 .danger-btn.outline,
+.forum-danger-zone > .danger-btn.outline,
 .group-modal-danger-outline {
     background: rgba(255, 80, 80, 0.1);
     color: #d32f2f;
@@ -3476,11 +3478,13 @@ body.dark-mode .wi-btn.primary {
 
 /* 删除按钮 */
 body.dark-mode .danger-btn,
+body.dark-mode .forum-danger-zone > .danger-btn,
 body.dark-mode .group-modal-danger-button {
     background: #ff3a3a; color: #ffffff; border: 1px solid rgb(255, 0, 0);
     padding: 5px; border-radius: 8px; cursor: pointer; width: 100%;
 }
 body.dark-mode .danger-btn.outline,
+body.dark-mode .forum-danger-zone > .danger-btn.outline,
 body.dark-mode .group-modal-danger-outline {
     background: rgba(255, 33, 33, 0.3);
     color: #ffcaca;
@@ -4308,25 +4312,25 @@ body.dark-mode .sb-battery-icon::after {
 
 
 /* ==========markdown开始============== */
-/* ★ 聊天与夕拾共用 Markdown 标签及代码窗口样式，各自外层的气泡/卡片布局仍然独立。 */
+/* ★ 聊天、夕拾与论坛共用 Markdown 标签及代码窗口样式，各自外层的气泡/卡片布局仍然独立。 */
 
 /* 针对消息气泡内的 HTML 标签样式重置 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) b,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) strong {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) b,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) strong {
     font-weight: bold;
     font-size: inherit; /* 强制继承气泡文字大小，防止 h1-h6 变大 */
     line-height: inherit;
     color: inherit;
 }
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) i,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) em {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) i,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) em {
     font-style: italic;
     color: inherit;
 }
 
 /* 确保换行符正常显示 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) {
     word-wrap: break-word; /* 防止长文本溢出 */
 }
 
@@ -4335,7 +4339,7 @@ body.dark-mode .sb-battery-icon::after {
 /* ==================== 表格样式修复 ==================== */
 
 /* 1. 直接选中消息气泡里的表格 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) table {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) table {
     width: 100%;
     border-collapse: collapse; /* 合并边框，让线条变细 */
     margin: 8px 0;
@@ -4344,21 +4348,21 @@ body.dark-mode .sb-battery-icon::after {
 
 /* 2. 给表头和单元格加上边框 */
 /* 注意：因为你的背景是深色的，边框必须是【白色半透明】，否则看不见！ */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) th,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) td {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) th,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) td {
     border: 1px solid rgba(129, 129, 129, 0.4); /* 40%不透明度的白色边框 */
     padding: 6px 10px;
     text-align: left;
 }
 
 /* 3. 给表头加一点深色背景，区分内容 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) th {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) th {
     background-color: rgba(137, 137, 137, 0.3); 
     font-weight: bold;
 }
 
 /* 4. (可选) 给隔行加一点浅色背景，做成斑马纹 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) tr:nth-child(even) {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) tr:nth-child(even) {
     background-color: rgba(137, 137, 137, 0.2);
 }
 
@@ -4366,7 +4370,7 @@ body.dark-mode .sb-battery-icon::after {
 
 
 /* 解决 <p> 标签在气泡内引入的多余间距问题 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) p {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) p {
     margin: 0;
     padding: 0;
     user-select: none;
@@ -4374,7 +4378,7 @@ body.dark-mode .sb-battery-icon::after {
 
 /* 解决连续段落间的间距问题，让多段消息更自然 */
 /* 这会让第一个p没有上边距，但之后的每个p都会有，形成段间距 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) p + p {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) p + p {
     margin-top: 10px; 
 }
 
@@ -4393,7 +4397,7 @@ body.dark-mode .sb-battery-icon::after {
     box-sizing: border-box;
 }
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-block {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-block {
     width: 100%;
     max-width: 100%;
     min-width: 0;
@@ -4406,7 +4410,7 @@ body.dark-mode .sb-battery-icon::after {
     box-sizing: border-box;
 }
 
-body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-block {
+body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-block {
 
 
     border: 1px solid rgba(255, 255, 255, 0.14);
@@ -4416,7 +4420,7 @@ body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code
 }
 
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-block-toolbar {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-block-toolbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -4428,14 +4432,14 @@ body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code
 }
 
 
-body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-block-toolbar {
+body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-block-toolbar {
 
     border-bottom: 1px solid rgba(255, 255, 255, 0.1);
     background: #24272d5c;
 
 }
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-block-language {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-block-language {
     min-width: 0;
     overflow: hidden;
     color: #555;
@@ -4446,14 +4450,14 @@ body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code
     white-space: nowrap;
 }
 
-body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-block-language {
+body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-block-language {
 
     color: #b9bec9;
 
 }
 
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-copy-btn {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-copy-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -4468,34 +4472,34 @@ body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code
     -webkit-tap-highlight-color: transparent;
 }
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-copy-btn svg {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-copy-btn svg {
     display: block;
     flex-shrink: 0;
     width: 16px;
     height: 16px;
 }
 
-body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-copy-btn {
+body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-copy-btn {
     color: #d8dbe2;
 }
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-copy-btn:hover,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-copy-btn:focus-visible {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-copy-btn:hover,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-copy-btn:focus-visible {
     background: rgba(255, 255, 255, 0.1);
     outline: none;
 }
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-copy-btn.is-copied {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-copy-btn.is-copied {
     color: #82d993;
 }
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-copy-btn:disabled {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-copy-btn:disabled {
     cursor: default;
     opacity: 1;
 }
 
 /* 横向滚动严格限制在 pre 内部，气泡和聊天页面本身不会产生横向滚动条 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-block pre {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-block pre {
     display: block;
     width: 100%;
     max-width: 100%;
@@ -4511,7 +4515,7 @@ body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code
     white-space: pre;
 }
 
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code-block code {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .code-block code {
     display: block;
     width: max-content;
     min-width: 100%;
@@ -4533,7 +4537,7 @@ body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code
 
 /* 解决 <ul> 标签在气泡内引入的多余间距问题 */
 /* 解决 <ul> 标签在气泡内引入的多余间距问题 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) ul {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) ul {
     display: block;
     list-style-type: disc; /* 无序列表保持圆点 */
     margin-block-start: 0px;
@@ -4543,7 +4547,7 @@ body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code
 }
 
 /* 修复有序列表变成圆点的问题 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) ol {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) ol {
     display: block;
     list-style-type: decimal; /* <---- 改成 decimal，恢复 1. 2. 3. */
     margin-block-start: 0px;
@@ -4553,14 +4557,14 @@ body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code
 }
 
 /* 专门处理聊天气泡内的标题标签，覆盖它们的默认样式 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) h1,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) h2,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) h3,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) h4,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) h5,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) h6,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) b,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) strong {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) h1,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) h2,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) h3,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) h4,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) h5,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) h6,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) b,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) strong {
     font-weight: bold;
     font-size: inherit; /* 关键！强制继承气泡的字号 */
     line-height: inherit; /* 继承行高 */
@@ -4570,9 +4574,9 @@ body.dark-mode :is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .code
 }
 
 /* 如果希望标题和普通文本之间有一点距离，可以加上这个 */
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) h1,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) h2,
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) h3 {
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) h1,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) h2,
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) h3 {
     margin-bottom: 4px;
 }
 
@@ -6582,7 +6586,8 @@ body.dark-mode .moment-author-name {
 }
 
 .moment-floor,
-.moment-corner-time {
+.moment-corner-time,
+.forum-floor-number {
     flex: 0 0 auto;
     color: #b0b4bb;
     font-size: 0.75rem;
@@ -7064,9 +7069,10 @@ body.dark-mode #m-setting-api-preset {
 
 
 
-/* 两份角色名单沿用旧版复选框外观，固定并列两列 */
+/* ★ 朋友圈、论坛设置里的角色名单共用两列布局。 */
 #m-setting-allowed-chars,
-#m-setting-visible-authors {
+#m-setting-visible-authors,
+.forum-settings-contacts {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 15px;
@@ -7078,7 +7084,8 @@ body.dark-mode #m-setting-api-preset {
 
 /* 名字过长时省略，避免双列布局被撑开 */
 #m-setting-allowed-chars .char-name,
-#m-setting-visible-authors .char-name {
+#m-setting-visible-authors .char-name,
+.forum-settings-contacts .char-name {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -8875,8 +8882,9 @@ body.dark-mode .world-sense-location-candidate:focus-visible {
     color: inherit;
     cursor: pointer;
 }
-/* ★ 清理入口在卡片里占满整行，保持与弹窗按钮分开的视觉层级。 */
-#storage-space-clean-images-btn {
+/* ★ 存储管理入口共用整行按钮样式，列表统一控制间距。 */
+.storage-space-action-list { display: grid; gap: 10px; }
+.storage-space-action-list > .storage-space-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -8984,7 +8992,7 @@ body.dark-mode .storage-space-card { background: rgba(0,0,0,.3); border-color: r
 body.dark-mode .storage-space-legend-item, body.dark-mode .storage-space-button { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.2); }
 
 
-body.dark-mode #storage-space-clean-images-btn {
+body.dark-mode .storage-space-action-list > .storage-space-button {
     background: rgba(255, 255, 255, 0.07);
     border-color: rgba(255, 255, 255, 0.18);
     color: #f5f5f7; 
@@ -13102,8 +13110,9 @@ body.dark-mode .pomodoro-card {
     flex: 1;
 }
 
-/* ★ 番茄钟按钮沿用全局按钮变量，深浅主题切换时由全局统一换色。 */
+/* ★ 番茄钟和论坛设置沿用全局按钮变量，深浅主题切换时由全局统一换色。 */
 .pomodoro-controls button,
+.forum-settings-panel > .modal-buttons > button,
 #pomodoro-pick,
 #pomodoro-settings-close,
 #pomodoro-settings-save,
@@ -13128,6 +13137,7 @@ body.dark-mode .pomodoro-controls button {
 
 /* ★ 主要操作使用工程现有主题色，次要操作保持普通按钮层级。 */
 #pomodoro-toggle,
+.forum-settings-panel > .modal-buttons > .save-btn,
 #pomodoro-pick,
 #pomodoro-settings-save {
     border: 2px solid var(--primary-btn-text);
@@ -13136,6 +13146,7 @@ body.dark-mode .pomodoro-controls button {
 }
 
 body.dark-mode #pomodoro-toggle,
+body.dark-mode .forum-settings-panel > .modal-buttons > .save-btn,
 body.dark-mode #pomodoro-pick,
 body.dark-mode #pomodoro-settings-save {
     border: 2px solid var(--primary-btn-text);
@@ -13144,7 +13155,8 @@ body.dark-mode #pomodoro-settings-save {
 }
 
 /* ★ 设置弹窗底部只占按钮所需高度，避免 flex: 1 撑出大块空白。 */
-#modal-pomodoro-settings .modal-buttons {
+#modal-pomodoro-settings .modal-buttons,
+.forum-settings-panel .modal-buttons {
     flex: 0 0 auto;
     margin-top: 0;
 }
@@ -14588,7 +14600,7 @@ body.dark-mode .phone-history-empty-card {
 #view-xi-shi-detail .xi-shi-text p,
 #view-xi-shi-detail .xi-shi-thought-content p { user-select: text; }
 #view-xi-shi-detail .chat-separator { margin: 14px auto; }
-:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content) .table-container { max-width: 100%; overflow-x: auto; }
+:is(.message-bubble, .xi-shi-text, .xi-shi-thought-content, .forum-markdown) .table-container { max-width: 100%; overflow-x: auto; }
 #view-xi-shi-detail .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 
 /* ★ 私聊 / 群聊共用多图预览：每张独立移除，小屏允许横向滚动。 */
@@ -14618,3 +14630,422 @@ body.dark-mode #group-chat-image-preview {
 body.dark-mode .chat-images-count { color: #d7e3fa; }
 body.dark-mode .chat-images-preview-frame button { background: rgba(65, 78, 105, .9); color: #f1f5ff; }
 .chat-images-preview-frame button:focus-visible { outline: 2px solid var(--primary-btn-text); outline-offset: 2px; }
+
+/* ★★★★★ 兴趣论坛 START ★★★★★
+   复用探索页面的壁纸和搜索栏，正文用更实的底色，长时间阅读时不受壁纸明暗影响。 */
+#view-forum,
+.forum-dialog {
+    --forum-card: rgba(255,255,255,.92);
+    --forum-line: rgba(50,65,68,.15);
+    --forum-soft: rgba(81,116,112,.08);
+    --forum-accent: #35665e;
+    --forum-button-text: white;
+    color: var(--text-color, #333);
+    font-size: .9rem;
+    line-height: 1.55;
+}
+body.dark-mode #view-forum,
+body.dark-mode .forum-dialog {
+    --forum-card: rgba(39,42,44,.96);
+    --forum-line: rgba(255,255,255,.18);
+    --forum-soft: rgba(200,218,216,.10);
+    --forum-accent: #a4d5ca;
+    --forum-button-text: #17352f;
+    color: #eee;
+    color-scheme: dark;
+}
+#view-forum {
+    min-height: 0;
+    flex-direction: column;
+    background: rgba(239,244,243,.81);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+}
+body.dark-mode #view-forum { background: rgba(18,21,23,.9); }
+
+/* ★ 双按钮独立占位，标题两边留同宽，长吧名不压到设置和加号。 */
+#view-forum .app-header { padding-inline: 90px; }
+#forum-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.forum-header-actions {
+    position: absolute;
+    top: 50%;
+    transform: translateY(calc(-50% + env(safe-area-inset-top, 0px) / 2));
+    right: 10px;
+    display: flex;
+    align-items: center;
+}
+.forum-header-actions .header-icon-btn {
+    position: static;
+    transform: none;
+    color: inherit;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+}
+#view-forum .header-icon-btn[hidden] { display: none; }
+#forum-back { font-size: 24px; }
+#forum-search { margin: 12px 16px 0; }
+#forum-search[hidden] { display: none; }
+#forum-notice { margin: 8px 18px 0; font-size: .8rem; overflow-wrap: anywhere; }
+#forum-notice:empty { display: none; }
+.forum-body {
+    flex: 1;
+    min-height: 0;
+    padding: 0 16px calc(28px + env(safe-area-inset-bottom, 0px));
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+}
+.forum-card, .forum-profile {
+    padding: 14px 16px;
+    margin: 12px 0;
+    border-radius: var(--border-radius, 15px);
+    background: var(--forum-card);
+    border: 1px solid var(--forum-line);
+}
+.forum-body p, .forum-dialog p { margin: 7px 0; }
+/* ★ 整张个人入口可点击。文字换行时，回复红点仍靠在卡片右侧。 */
+.forum-body .forum-me {
+    display: flex;
+    width: 100%;
+    box-sizing: border-box;
+    align-items: center;
+    gap: 12px;
+    margin: 12px 0 14px;
+    padding: 12px;
+    text-align: left;
+}
+.forum-me img { width: 48px; height: 48px; flex: 0 0 48px; border-radius: 50%; object-fit: cover; }
+.forum-me-text { flex: 1; min-width: 0; }
+.forum-me strong { display: block; font-size: .95rem; }
+.forum-me small { display: block; opacity: .76; }
+.forum-me .explore-moments-unread-indicator { margin-left: auto; }
+/* ★ 个人主页入口沿用探索列表的右箭头，与未读回复徽标并排。 */
+.forum-me .arrow { display: flex; flex: 0 0 auto; align-items: center; color: #aaa; font-size: .9rem; font-weight: bold; }
+.forum-dialog [role=alert] { color: #b44242; }
+body.dark-mode .forum-dialog [role=alert] { color: #ffadaa; }
+.forum-card h2, .forum-profile h2, .forum-dialog h2 {
+    margin: 0 0 10px;
+    font-size: 1.08rem;
+    line-height: 1.45;
+}
+/* ★ 楼号和标题并排，元信息在窄屏换行时保留完整日期。 */
+.forum-floor-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.forum-floor-heading > h2 { min-width: 0; }
+.forum-floor-number { margin-top: 3px; color: color-mix(in srgb, currentColor 65%, transparent); }
+.forum-floor-meta { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
+.forum-floor-meta .forum-identity { min-width: 0; flex-wrap: wrap; }
+.forum-floor-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.forum-body button, .forum-dialog button {
+    background: var(--forum-soft);
+    color: inherit;
+    font: inherit;
+    font-size: .81rem;
+    border: 1px solid var(--forum-line);
+    border-radius: 10px;
+    padding: 7px 12px;
+    cursor: pointer;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+.forum-body button:active, .forum-dialog button:active { opacity: .68; }
+.forum-body .forum-activity-notice {
+    display: grid;
+    width: 100%;
+    box-sizing: border-box;
+    gap: 5px;
+    padding: 12px 16px;
+    background: var(--forum-card);
+    text-align: left;
+}
+.forum-activity-title { font-weight: 600; }
+.forum-activity-excerpt { white-space: pre-line; }
+.forum-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.forum-toolbar button { flex: 1 1 auto; }
+/* ★ 导入和暂停各自占一行，方便在手机上点击。 */
+.forum-body > [data-forum="import"],
+.forum-settings-panel #forum-toggle-pause {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+}
+/* ★ 窄屏将发帖和刷新放在第一行，两种排序放在第二行。 */
+@media (max-width: 370px) {
+    .forum-bar-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.forum-toolbar button[aria-pressed="true"] { border-color: var(--forum-accent); color: var(--forum-accent); font-weight: 600; }
+.forum-card details { margin: 10px 0; font-size: .8rem; }
+.forum-card details summary { cursor: pointer; }
+.forum-dialog button[type="submit"],
+.forum-body :is([data-forum="join"], [data-forum="new"], [data-forum="friend"], .forum-toolbar [data-forum="reply"]) {
+    color: var(--forum-button-text);
+    background: var(--forum-accent);
+    border-color: transparent;
+}
+/* ★ 存档操作等宽占满整行，间距由容器统一控制。 */
+.forum-card-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.forum-body [data-forum="delete"] { color: #b44242; }
+body.dark-mode .forum-body [data-forum="delete"] { color: #ffadaa; }
+
+/* ★ 帖名本身就是阅读入口；作者、时间和楼层退到第二层，给正文留出宽度。 */
+.forum-card :is([data-forum="bar"], [data-forum="post"], [data-forum="profile-post"]) {
+    display: block;
+    padding: 0;
+    width: 100%;
+    text-align: left;
+    font-weight: 600;
+    font-size: .97rem;
+    line-height: 1.48;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+}
+.forum-card > div:has([data-forum="up"]) { display: flex; align-items: center; gap: 10px; }
+.forum-card [data-forum="up"] { flex-shrink: 0; padding: 4px 11px; }
+.forum-card [data-forum="post"] + p, .forum-description, .forum-card small {
+    font-size: .74rem;
+    color: color-mix(in srgb, currentColor 77%, transparent);
+}
+.forum-body .forum-identity {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    gap: 7px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--forum-accent);
+    font-size: .82rem;
+}
+.forum-identity img { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; }
+.forum-identity small { font-size: .65rem; background: var(--forum-soft); padding: 1px 5px; border-radius: 5px; }
+.forum-text { line-height: 1.75; overflow-wrap: anywhere; }
+/* ★ marked 已输出换行元素，正文允许选中，长表格、公式和代码在各自容器内滚动。 */
+.forum-markdown { min-width: 0; margin: 8px 0; }
+.forum-markdown p, .forum-markdown pre { user-select: text; }
+.forum-markdown > :is(ul, ol, blockquote, .code-block) { margin-block: 8px; }
+.forum-markdown .chat-separator { margin: 14px auto; }
+.forum-markdown .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.forum-card blockquote { margin: 8px 0; padding-left: 10px; border-left: 2px solid var(--forum-line); font-size: .78rem; opacity: .78; }
+/* ★ 楼中楼留在所属楼层卡片内；扁平展示深层引用，窄屏也不逐层挤压正文。 */
+/* ★ 楼中楼左侧缩进并加细边线，保持与母楼的层级关系。 */
+.forum-nested-list { margin: 12px 0 0 12px; padding: 0 12px; border-left: 2px solid var(--forum-line); border-radius: 0 12px 12px 0; background: var(--forum-soft); }
+.forum-nested { min-width: 0; padding: 12px 0; overflow-wrap: anywhere; }
+.forum-nested + .forum-nested { border-top: 1px solid var(--forum-line); }
+.forum-nested > [data-forum="reply"] { display: block; margin-left: auto; padding: 4px 10px; font-size: .75rem; }
+.forum-context-note { opacity: .7; }
+@media (max-width: 420px) {
+    .forum-nested-list { padding-inline: 9px; }
+    .forum-nested .forum-identity { max-width: 100%; flex-wrap: wrap; }
+}
+.forum-card > [data-forum="reply"] { display: block; margin-left: auto; padding: 4px 10px; font-size: .75rem; }
+.forum-empty { padding: 9vh 12px 20px; text-align: center; line-height: 1.8; text-wrap: balance; }
+.forum-empty h2 { font-size: 1.15rem; line-height: 1.55; }
+.forum-empty p { font-size: .86rem; opacity: .8; }
+.forum-body .forum-empty button { margin-top: 20px; padding: 10px 24px; }
+
+/* ★ 主页封面沿用朋友圈静态图片，头像居中跨在封面下沿。 */
+.forum-profile { text-align: center; padding: 0 0 18px; overflow: hidden; }
+.forum-cover { display: block; width: 100%; height: clamp(110px, 36vw, 190px); object-fit: cover; }
+.forum-profile-avatar {
+    position: relative;
+    display: block;
+    width: 72px;
+    height: 72px;
+    margin: -38px auto 8px;
+    border: 3px solid var(--forum-card);
+    border-radius: 50%;
+    object-fit: cover;
+}
+.forum-profile p { padding: 0 14px; font-size: .8rem; }
+.forum-profile p:last-of-type { margin-bottom: 12px; opacity: .74; }
+
+/* ★ 设置和发帖共用原生对话框，输入长文时弹窗内部滚动。 */
+.forum-dialog {
+    box-sizing: border-box;
+    width: min(460px, 92vw);
+    max-height: 85dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--forum-line);
+    border-radius: 18px;
+    padding: 20px;
+    background: var(--forum-card);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+}
+.forum-dialog::backdrop { background: rgba(16,26,29,.46); }
+.forum-dialog h2 { text-align: center; }
+.forum-dialog :is(form, fieldset) > label { display: block; margin: 12px 0; font-size: .83rem; }
+.forum-dialog input:not([type=checkbox]):not([type=radio]), .forum-dialog select, .forum-dialog textarea {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    margin-top: 5px;
+    padding: 9px;
+    font: inherit;
+    font-size: max(.86rem, 16px);
+    border: 1px solid var(--forum-line);
+    border-radius: 9px;
+    background: var(--forum-soft);
+    color: inherit;
+}
+.forum-dialog textarea { min-height: 6rem; resize: vertical; }
+.forum-dialog fieldset { min-width: 0; margin: 12px 0; border: 1px solid var(--forum-line); border-radius: 10px; }
+.forum-dialog .forum-toolbar { margin-bottom: 0; }
+
+/* ★ 论坛设置与发帖共用 dialog。只有设置页把毛玻璃交给蒙版，标题和按钮留在滚动区外。 */
+.forum-dialog:has(> .forum-settings-panel) {
+    width: 90%;
+    max-width: 600px;
+    max-height: 90dvh;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: hidden;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    font-size: inherit;
+    line-height: normal;
+}
+.forum-dialog:has(> .forum-settings-panel)::backdrop {
+    background: rgba(0, 0, 0, .25);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+.forum-dialog > .forum-settings-panel {
+    width: 100%;
+    max-height: 90dvh;
+}
+/* ★ 进入单人设置时保留外层表单和滚动位置，避免面板的 flex 布局覆盖 hidden。 */
+.forum-dialog > .forum-settings-panel[hidden] { display: none; }
+.forum-settings-panel > h3 {
+    flex-shrink: 0;
+    text-shadow: 0 1px 5px rgba(0, 0, 0, .35);
+}
+.forum-settings-panel .m-modal-scroll-container {
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+}
+.forum-settings-section-title { margin: 0 0 8px; font-size: .95rem; }
+.forum-settings-error { scroll-margin-block: 16px; }
+/* ★ 危险操作区沿用聊天设置的红色按钮，虚线与上方设置分隔。 */
+.forum-danger-zone { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--btn-border-color); }
+.forum-danger-zone > .danger-btn { min-height: 38px; }
+.forum-danger-zone > .danger-btn:disabled { opacity: .6; }
+.forum-settings-panel .checkbox-item { margin: 0; font-weight: normal; }
+.forum-settings-panel .checkbox-item input { padding: 0; }
+.forum-settings-avatar .forum-avatar-option { margin: 0; }
+.forum-settings-avatar input[type=radio] { height: 100%; margin: 0; padding: 0; }
+
+/* ★ 吧内联系人参照存储空间清理的列表，样式独立。整行都能进入单人设置。 */
+.forum-contact-list { display: grid; gap: 10px; }
+.forum-dialog .forum-contact-row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 14px;
+    background: rgba(0,0,0,.06);
+    text-align: left;
+}
+body.dark-mode .forum-contact-row { background: rgba(255,255,255,.07); }
+.forum-contact-avatar {
+    width: 38px;
+    height: 38px;
+    flex: 0 0 38px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    font-size: 1.1rem;
+    background: rgba(120,120,150,.12);
+}
+.forum-contact-name { flex: 1; min-width: 0; font-size: .9rem; }
+.forum-contact-name,
+.forum-contact-editor > h3 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.forum-contact-status { flex: none; font-size: .78rem; opacity: .7; }
+
+/* ★ 头像和联系人列表参照缓存优化的折叠卡片，使用独立样式避免设置之间互相影响。 */
+.forum-settings-fold {
+    width: 100%;
+    margin: 0;
+    box-sizing: border-box;
+    overflow: hidden;
+    border-radius: 10px;
+    background: rgba(255,255,255,.6);
+    color: #444;
+}
+.forum-settings-fold-header {
+    width: 100%;
+    min-height: 50px;
+    padding: 0 14px;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 1rem;
+    font-weight: 500;
+    color: #555;
+    cursor: pointer;
+    text-align: left;
+    list-style: none;
+}
+.forum-settings-fold-header::-webkit-details-marker { display: none; }
+.forum-settings-fold-arrow { color: #989898; font-size: .88rem; transition: transform .18s ease; }
+.forum-settings-fold:not([open]) .forum-settings-fold-arrow { transform: rotate(-90deg); }
+.forum-settings-fold-content { display: flex; flex-direction: column; gap: 10px; padding: 0 15px 12px; }
+body.dark-mode .forum-settings-fold { background: rgba(255,255,255,.08); color: #eee; }
+body.dark-mode .forum-settings-fold-header { color: #b0b0b0; }
+
+/* ★ 人设归纳与统一论坛昵称共用表单标签样式，字数靠右显示。 */
+.forum-summary-editor {
+    margin-bottom: 16px;
+}
+.forum-summary-heading { display: flex; align-items: baseline; gap: 10px; }
+#forum-summary-title { flex: 1; }
+#persona-summary-count { font-size: .78rem; font-weight: normal; opacity: .7; }
+.forum-dialog #edit-persona-summary {
+    height: 250px;
+    padding: 10px;
+    font-size: 1rem;
+    border-radius: 8px;
+    resize: none;
+}
+#generate-persona-summary,
+.forum-contact-editor .forum-contact-fill-summary {
+    margin-top: 8px;
+    min-height: 38px;
+    color: var(--forum-accent);
+}
+#generate-persona-summary:disabled,
+.forum-contact-fill-summary:disabled { opacity: .55; cursor: default; }
+.forum-summary-editor #generate-persona-summary { width: 100%; }
+.forum-settings-identity-options { display: grid; gap: 4px; }
+.forum-settings-identity-options .checkbox-item { min-height: 36px; }
+.forum-contact-arrow {
+    flex: 0 0 7px;
+    height: 7px;
+    margin-right: 3px;
+    border: solid currentColor;
+    border-width: 1.5px 1.5px 0 0;
+    transform: rotate(45deg);
+    opacity: .5;
+}
+
+.forum-avatar-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; padding: 14px 0; }
+.forum-avatar-option { position: relative; cursor: pointer; }
+.forum-avatar-option img { width: 100%; max-width: 64px; display: block; border-radius: 50%; }
+.forum-avatar-option input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.forum-avatar-option input:checked + img { outline: 3px solid var(--forum-accent); outline-offset: 1px; }
+.forum-avatar-option input:focus-visible + img { outline: 3px solid var(--select-ring); }
+/* ★★★★★ 兴趣论坛 END ★★★★★ */

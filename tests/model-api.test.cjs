@@ -80,8 +80,54 @@ function harness(responseData) {
     const end = source.indexOf('\n};', start) + 3;
     const api = vm.runInContext(source.slice(start, end) + '\nAPI;', context);
     api.setLatestMainContextLog = () => {};
-    return { api, calls };
+    return { api, calls, context };
 }
+
+// ★ 从论坛选预设一路走到真实的请求体转换，只模拟网络，避免只检查中途的 settings 而漏掉后续覆盖。
+function forumRequest(type, response, extra) {
+    const { context, calls } = harness(response);
+    const preset = { name: '论坛', url: 'https://proxy.example/v1', apiType: type, key: 'test-key',
+        model: 'test-model', max_tokens: 16234, temperature: 0, extra_body_json: JSON.stringify(extra) };
+    context.STATE = { settings: { MAX_TOKENS: 512, TEMPERATURE: 1.2, API_PRESETS: [preset] } };
+    context.CONFIG = { DEFAULT: {} };
+    const start = source.indexOf('    buildChatRequestSettings(contact) {');
+    const end = source.indexOf('\n    },', start) + 7;
+    vm.runInContext('const App = {' + source.slice(start, end) + '};', context);
+    for (const name of ['character-memory', 'forum-rules', 'forum-model']) {
+        vm.runInContext(fs.readFileSync(require.resolve('../js/' + name + '.js'), 'utf8'), context);
+    }
+    return { calls, request: () => vm.runInContext("ForumModel.request({preset:'论坛'}, '回帖', {}, '{}')", context) };
+}
+
+for (const type of ['openai', 'claude', 'gemini']) {
+    test(type + ' 论坛沿用独立预设的最大输出、零温度和附加参数，分离推理与正式正文', async () => {
+        const answer = '{"replies":[]}';
+        const response = {
+            openai: { choices: [{ message: { reasoning_content: '草稿', content: answer } }] },
+            claude: { content: [{ type: 'thinking', thinking: '草稿' }, { type: 'text', text: answer }] },
+            gemini: { candidates: [{ content: { parts: [{ thought: true, text: '草稿' }, { text: answer }] } }] }
+        }[type];
+        const extra = type === 'gemini' ? { generationConfig: { thinkingConfig: { thinkingBudget: 600 } } } : { top_p: 0.75 };
+        const { request, calls } = forumRequest(type, response, extra);
+        assert.equal((await request()).replies.length, 0);
+        assert.equal(calls.length, 1);
+        const body = JSON.parse(calls[0].options.body);
+        if (type === 'gemini') {
+            assert.deepEqual(body.generationConfig, { maxOutputTokens: 16234, temperature: 0, thinkingConfig: { thinkingBudget: 600 } });
+        } else {
+            assert.equal(body.max_tokens, 16234);
+            assert.equal(body.temperature, 0);
+            assert.equal(body.top_p, 0.75);
+        }
+    });
+}
+
+test('论坛只在接口明确报告长度截断时提示输出上限，不读取推理中的 JSON 或自动重试', async () => {
+    const response = { choices: [{ finish_reason: 'length', message: { reasoning_content: '{"replies":[]}', content: '' } }] };
+    const { request, calls } = forumRequest('openai', response, {});
+    await assert.rejects(request(), /输出上限/);
+    assert.equal(calls.length, 1);
+});
 const nativeResult = type => type === 'gemini' ? { candidates: [{ content: { parts: [{ text: '图片里有一只猫' }] } }] }
     : type === 'claude' ? { content: [{ type: 'text', text: '图片里有一只猫' }] }
         : { choices: [{ message: { content: '图片里有一只猫' } }] };

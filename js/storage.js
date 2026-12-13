@@ -567,6 +567,8 @@ const Storage = {
         });
         if (!hasData) throw new Error('导入失败：备份内容为空，已取消导入');
 
+        // ★ 手动导入和云端恢复共用此处。旧备份没有论坛记录时不增加迁移步骤。
+        if (typeof ForumRules !== 'undefined') ForumRules.validateBackup(entries);
         await DB.replaceAll(entries);
         console.log('备份恢复成功，已写入记录数：', entries.length);
     },

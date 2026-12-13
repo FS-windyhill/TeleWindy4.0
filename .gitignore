@@ -8,6 +8,8 @@
 网站发布工具.bat
 publish-site.ps1
 publish-files.txt
+/docs/
+/docs/兴趣论坛设计与实施方案.md
 
 # 本地提问草稿，不上传
 提问本.txt

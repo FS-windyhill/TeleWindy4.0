@@ -1635,6 +1635,7 @@ const API = {
             // ★ 后台恢复按实际发送的群聊桥接版本计数。
             groupChatBridgeRound: settings.GROUP_CHAT_BRIDGE_ROUND || null,
             // ★ 番茄钟请求快照随 job 保存，避免恢复时聊天索引因删除/重生成发生偏移。
+            forumInjection: settings.FORUM_INJECTION || null,
             pomodoroInjection: settings.POMODORO_INJECTION || null,
             // ★ 电话回顾快照随请求保存，恢复旧 job 时不消费后来发生的新通话。
             phoneRecapIds: settings.PHONE_RECAP_IDS || [],
@@ -2031,7 +2032,12 @@ const API = {
                     extraBody.stream = false;
                 }
 
-                // 浅合并：额外参数覆盖原本参数
+                // ★ Gemini 的输出上限、温度和思考设置同属 generationConfig。
+                // 预设只填写 thinkingConfig 时，保留其余字段；明确写了同名字段才覆盖。
+                if (provider === 'gemini' && extraBody.generationConfig &&
+                    typeof extraBody.generationConfig === 'object' && !Array.isArray(extraBody.generationConfig)) {
+                    extraBody.generationConfig = { ...requestBody.generationConfig, ...extraBody.generationConfig };
+                }
                 requestBody = {
                     ...requestBody,
                     ...extraBody
@@ -2158,6 +2164,11 @@ const API = {
         // ==========================================
         // 2. 发送后：拿到真实 Token
         // ==========================================
+        // ★ 只在调用方需要时回填本次结束原因，不写入请求体，也不改变普通聊天的字符串返回值。
+        if (settings.RESPONSE_META) {
+            settings.RESPONSE_META.finishReason = data?.choices?.[0]?.finish_reason
+                || data?.candidates?.[0]?.finishReason || data?.stop_reason || '';
+        }
         console.log(`[${provider}] Raw Response:`, data);
         if (isAgentContextLog) {
             const latestAgentLog = this.getLatestAgentContextLog(agentLogPhase);
@@ -2493,34 +2504,14 @@ const UI = {
         CloudSync.init();      // 云同步初始化
 
         // 代码块按钮使用事件委托，历史消息和新消息无需分别绑定复制事件
-        this.els.chatMsgs.addEventListener('click', async (event) => {
+        this.els.chatMsgs.addEventListener('click', (event) => {
             const copyButton = event.target.closest('.code-copy-btn');
             if (!copyButton) return;
 
             event.preventDefault();
             event.stopPropagation();
 
-            const codeElement = copyButton.closest('.code-block')?.querySelector('pre code');
-            if (!codeElement || copyButton.disabled) return;
-
-            copyButton.disabled = true;
-
-            try {
-                // 必须读取 textContent，避免把 Markdown 或将来的高亮标签复制进去
-                await copyPlainText(codeElement.textContent || '');
-                setCodeCopyButtonIcon(copyButton, true);
-                copyButton.classList.add('is-copied');
-            } catch (error) {
-                console.error('代码复制失败:', error);
-                copyButton.textContent = '复制失败';
-                copyButton.setAttribute('aria-label', '复制失败');
-            }
-
-            setTimeout(() => {
-                setCodeCopyButtonIcon(copyButton, false);
-                copyButton.classList.remove('is-copied');
-                copyButton.disabled = false;
-            }, 1600);
+            copyMarkdownCode(copyButton);
         });
         
         // ★★★ 新增：字体滑块的实时监听（拖动时直接预览，不需要点保存）
@@ -2780,6 +2771,9 @@ const UI = {
         const bottomTabBar = document.getElementById('bottom-tab-bar');
 
         const usageView = document.getElementById('view-usage');
+        // ★ 从吧友主页进入私聊时也收起论坛，防止返回通讯录后叠在旧页面上面。
+        const forumView = document.getElementById('view-forum');
+        if (forumView && viewName !== 'forum') forumView.style.display = 'none';
         if (usageView && viewName !== 'usage') usageView.style.display = 'none';
         // ★ 存储管理也是探索子页，切往其它页面时统一收起。
         if (viewStorageSpace && viewName !== 'storage-space') viewStorageSpace.style.display = 'none';
@@ -2825,6 +2819,13 @@ const UI = {
             if (bottomTabBar) bottomTabBar.style.display = 'none';
             if (viewName.startsWith('xi-shi')) XiShi.render(viewName);
             else PhoneHistory.render(viewName);
+        } else if (viewName === 'forum') {
+            appContainer.classList.remove('in-chat-mode');
+            document.querySelectorAll('.page-view').forEach(view => {
+                if (view !== this.els.viewChat) view.style.display = 'none';
+            });
+            document.getElementById('view-forum').style.display = 'flex';
+            if (bottomTabBar) bottomTabBar.style.display = 'none';
         } else if (viewName === 'storage-space') {
             App.rememberReturnView('storage-space', STATE.currentMainView || 'explore');
             appContainer.classList.remove('in-chat-mode');
@@ -5273,6 +5274,12 @@ const App = {
                             else if (this.isViewingContactChat(contact.id)) UI.renderChatHistory(contact);
                             throw saveError;
                         }
+                        // ★ 后台也等私聊正文落库再扣论坛轮次，保存失败要能带着原来的背景重试。
+                        if (!offlineTargeted && typeof ForumContext !== 'undefined') {
+                            try {
+                                await ForumContext.consume(pending.forumInjection || pomodoroSource?.forumInjection);
+                            } catch (error) { console.warn('[论坛背景] 后台轮次保存失败:', error); }
+                        }
                         const cleanup = API.deleteChatJob(pending.backendUrl, pending.jobId, pending.token);
                         // ★ 线上回复已落库，Worker 清理慢时也要恢复发送键。
                         if (this._receivingOnlineChatJobId !== pending.jobId) await cleanup;
@@ -6010,6 +6017,7 @@ const App = {
             ['character-schedule-detail', 'view-character-schedule-detail'],
             ['character-memory', 'view-character-memory'],
             ['character-memory-detail', 'view-character-memory-detail'],
+            ['forum', 'view-forum'],
             ['xi-shi', 'view-xi-shi'],
             ['xi-shi-detail', 'view-xi-shi-detail'],
             ['phone-history', 'view-phone-history'],
@@ -6043,7 +6051,7 @@ const App = {
             const style = getComputedStyle(el);
             return style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0;
         });
-        if (hasVisibleModal) return true;
+        if (hasVisibleModal || document.querySelector('dialog[open]')) return true;
 
         let node = target;
         while (node && node !== document.body) {
@@ -6070,6 +6078,7 @@ const App = {
             'character-schedule-detail': 'character-schedule-detail-back-btn',
             'character-memory': 'character-memory-back-btn',
             'character-memory-detail': 'character-memory-detail-back-btn',
+            forum: 'forum-back',
             'xi-shi': 'xi-shi-back-btn',
             'xi-shi-detail': 'xi-shi-detail-back-btn',
             'phone-history': 'phone-history-back-btn',
@@ -11823,6 +11832,16 @@ const App = {
             // ★ 正式聊天只需要校正番茄钟状态，不在聊天输入期间重绘隐藏的番茄钟页面。
             await Pomodoro.tick(Date.now(), { renderMode: 'indicator' });
             signal.throwIfAborted();
+            // ★ 论坛按稳定用户轮次绑定来源，重生成继续读取原快照。
+            let forumUpdateInfo = null;
+            try {
+                if (typeof ForumContext !== 'undefined') forumUpdateInfo = await ForumContext.context(contact.id, currentMomentTurnId);
+            } catch (error) { console.warn('[论坛背景] 读取失败，不影响私聊:', error); }
+            const forumSnapshot = forumUpdateInfo ? {contactId:forumUpdateInfo.contactId,turnId:forumUpdateInfo.turnId,items:forumUpdateInfo.items} : null;
+            requestSettings.FORUM_INJECTION = forumSnapshot;
+            if (forumUpdateInfo?.prompt) volatileDynamicContextPrompts.push(forumUpdateInfo.prompt);
+            const forumUserMessage = [...contact.history].reverse().find(m => m.role === 'user');
+            if (forumUserMessage && forumSnapshot) forumUserMessage.forumInjection = forumSnapshot;
             const pomodoroUpdateInfo = Pomodoro.context(contact.id, currentMomentTurnId);
             requestSettings.POMODORO_INJECTION = pomodoroUpdateInfo;
             // 与朋友圈共用即时背景队列且排在它前面，统一走 auto / user / system 分流。
@@ -12139,7 +12158,8 @@ const App = {
                 }
             }
 
-            // ★ 番茄钟只有正式回复成功才扣次数；Reroll 和后台恢复由 turnId 去重。
+            // ★ 论坛和番茄钟只有正式回复成功才扣次数；Reroll 和后台恢复由 turnId 去重。
+            try { if (typeof ForumContext !== 'undefined') await ForumContext.consume(forumUpdateInfo); } catch (error) { console.warn('[论坛背景] 轮次保存失败:', error); }
             await Pomodoro.consume(pomodoroUpdateInfo);
 
             // ★★★ 【核心修改】AI回复成功后，按聊天轮次扣除朋友圈通知 ★★★
@@ -19761,10 +19781,32 @@ function setCodeCopyButtonIcon(button, copied) {
     button.setAttribute('aria-label', '复制代码');
 }
 
+// ★ 从可见代码取原文，搜索高亮也不会把标签复制到剪贴板。
+async function copyMarkdownCode(button) {
+    const code = button.closest('.code-block')?.querySelector('pre code');
+    if (!code || button.disabled) return;
+    button.disabled = true;
+    try {
+        await copyPlainText(code.textContent || '');
+        setCodeCopyButtonIcon(button, true);
+        button.classList.add('is-copied');
+    } catch (error) {
+        console.error('代码复制失败:', error);
+        button.textContent = '复制失败';
+        button.setAttribute('aria-label', '复制失败');
+    } finally {
+        setTimeout(() => {
+            setCodeCopyButtonIcon(button, false);
+            button.classList.remove('is-copied');
+            button.disabled = false;
+        }, 1600);
+    }
+}
+
 /**
- * 终极无敌版 Markdown 解析器 (修复表格 object 报错版)
+ * 聊天、线下模式和论坛共用 Markdown 解析。论坛正文仅渲染 Markdown，HTML 源码按文本显示。
  */
-function parseCustomMarkdown(text) {
+function parseCustomMarkdown(text, { forumPost = false } = {}) {
     if (!text) return '';
 
     // 预处理：处理引用换行，但代码块中的 > 必须保持原样
@@ -19798,15 +19840,21 @@ function parseCustomMarkdown(text) {
         return mathProcessedText;
     });
 
-    // 3. 配置 marked.js（注意：这里删除了原来惹祸的 renderer）
-    marked.setOptions({
+    // ★ 论坛沿用聊天分割线，图片只显示替代文字。所有选项仅作用于本次渲染。
+    const options = {
         gfm: true,
         breaks: true, 
         mangle: false,
         headerIds: false
-    });
-
-    let rawHtml = marked.parse(processedText);
+    };
+    if (forumPost) {
+        const renderer = new marked.Renderer();
+        renderer.html = ({ text }) => App.escapeHtml(text);
+        renderer.image = ({ text }) => App.escapeHtml(text);
+        renderer.hr = () => '<div class="chat-separator" role="separator"></div>';
+        options.renderer = renderer;
+    }
+    let rawHtml = marked.parse(processedText, options);
 
     // 【新增黑科技】：完美给表格套上滚动条 div，无视 marked.js 版本
     // 把 <table> 替换为 <div class="table-container"><table>
