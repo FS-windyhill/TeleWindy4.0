@@ -1004,6 +1004,7 @@ const API = {
             job_queue_send_error: '后台任务入队失败，请检查 Queue 绑定',
             job_consume_start: 'Queue consumer 已开始执行后台任务',
             job_payload_missing: '后台任务请求体已过期或丢失',
+            request_too_large: '后台请求超过 20 MiB，请减少图片或聊天上下文',
             job_payload_delete: '已删除临时任务请求体',
             job_consume_done: `Queue consumer 已处理完后台任务${status}`,
             job_consume_error: 'Queue consumer 执行时出错',
@@ -1254,7 +1255,7 @@ const API = {
 
             // ★ 后台识图任务：
             // 这里只把本次待识别图片和视觉配置交给私人 Worker。
-            // Worker 用完即丢，不会把原图或视觉 Key 写进 KV。
+            // Worker 将任务载荷临时写入 KV，处理完成后清理。
             visionPayload = {
                 image: visionSettings.image,
                 image_keys: visionSettings.imageKeys,
@@ -1317,6 +1318,11 @@ const API = {
         }
         const payloadText = JSON.stringify(payload);
         const payloadBytes = new Blob([payloadText]).size;
+        // ★ 与 Worker 的 20 MiB 上限一致，避免手机上传完超大的图文请求才收到 413。
+        if (payloadBytes > 20 * 1024 * 1024) {
+            this.logAsyncBackendEvent({ code: 'request_too_large', detail: { status: 413, payloadBytes } });
+            throw Error('Async backend error 413: request_too_large');
+        }
         console.info('[AsyncBackend] job payload', {
             backendUrl,
             apiUrl: payload.api_url,
@@ -2331,6 +2337,7 @@ const Toast = {
     show(message, options = {}) {
         const item = {
             message: String(message || ''),
+            dialog: options.dialog,
             duration: Number.isFinite(options.duration) ? Math.max(0, options.duration) : 1500,
             icon: ['check', 'settings', 'warning', 'loader', 'triangle-exclamation-point', 'xi-shi'].includes(options.icon)
                 ? options.icon : 'check'
@@ -2349,7 +2356,17 @@ const Toast = {
     },
 
     _mount(item) {
-        const stack = document.getElementById('toast-stack');
+        let stack = document.getElementById('toast-stack');
+        // ★ 原生 dialog 在顶层；把这一条提示挂在弹窗内，避免被遮罩盖住。
+        if (item.dialog?.open && item.dialog.isConnected) {
+            stack = item.dialog.querySelector(':scope > .toast-stack');
+            if (!stack) {
+                stack = document.createElement('div');
+                stack.className = 'toast-stack';
+                stack.setAttribute('aria-live', 'polite');
+                item.dialog.appendChild(stack);
+            }
+        }
         if (!stack) return;
 
         const toast = document.createElement('div');
@@ -2956,6 +2973,7 @@ const UI = {
             if (bottomTabBar) bottomTabBar.style.display = 'flex';
             const tabExplore = document.getElementById('tab-explore');
             if (tabExplore) tabExplore.classList.add('active');
+            void globalThis.Forum?.refreshReplyBadge?.();
 
         } else if (viewName === 'agent') {
             // ===========================
@@ -4936,6 +4954,14 @@ const UI = {
 // 7. APP CONTROLLER (业务逻辑)
 // =========================================
 const App = {
+    // ★ 朋友圈与论坛共用滑块和数字框联动，保存时各自做最终校验。
+    bindProbabilityPair(range, input) {
+        if (!range || !input) return;
+        range.addEventListener('input', () => { input.value = range.value; });
+        input.addEventListener('input', () => {
+            range.value = Math.max(0, Math.min(100, parseInt(input.value, 10) || 0));
+        });
+    },
     els: UI.els,
     generateTodoPlanId(prefix = 'todo') {
         const randomText = (window.crypto?.randomUUID?.() || Math.random().toString(36).slice(2))
@@ -11439,6 +11465,7 @@ const App = {
         requestSettings.REQUEST_SIGNAL = signal;
         UI.setLoading(true, contact.id);
         requestSettings.CHAT_HISTORY_KEY = 'history';
+        let currentImageBase64 = null;
         try {
 
             // 调试日志：看看最终发出去的参数对不对
@@ -11482,7 +11509,6 @@ const App = {
             // ★ 判断是否有待发送的图片 (只有非 Reroll 时才处理新图)
             const hasPendingImage = (ChatImages.list(STATE.pendingImage).length > 0 && !isReroll);
             if (!isReroll && STATE.imageReadToken) { Toast.show('图片正在读取，请稍后发送。', { icon: 'warning' }); return; }
-            let currentImageBase64 = null;
 
             // 如果既没文本也没图，且不是reroll，就退出
             if (!isReroll && !userText && !hasPendingImage) return;
@@ -11643,7 +11669,7 @@ const App = {
                 if (usingAsyncBackend) {
                     // ★ 后台识图：
                     // 走 Worker 时不在前端等待视觉模型，避免手机切屏时识图请求被浏览器杀掉。
-                    // 图片和视觉配置只随本次 job 临时发送，Worker 用完不会存 KV。
+                    // 图片和视觉配置仅随本次 job 发送，任务结果只回传图片描述。
                     const visionAuthMode = requestSettings.ASYNC_BACKEND_KEY_MODE || 'client_key';
                     requestSettings.ASYNC_BACKEND_VISION = {
                         image: currentImageBase64,
@@ -12259,6 +12285,8 @@ const App = {
 
             if (this.isViewingContactChat(contact.id)) {
                 UI.setLoading(false, contact.id);
+                if (usingAsyncBackend && currentImageBase64)
+                    Toast.show('图片消息发送失败', { icon: 'triangle-exclamation-point', duration: 2300 });
                 const errorIndex = contact.history.length > 0 ? contact.history.length - 1 : 0;
                 UI.appendMessageBubble(`(发送失败: ${error.message})`, 'ai', contact.avatar, null, errorIndex);
             }
@@ -17101,7 +17129,7 @@ const App = {
                 // ★ 离开页面后仍接收预览数据，但不抢走当前页面的输入焦点。
                 if (this.isViewingContactChat(contactId)) UI.els.input.focus();
             } catch (error) {
-                if (STATE.imageReadToken === token) Toast.show(error.message || '无法读取图片。', { icon: 'warning' });
+                if (STATE.imageReadToken === token) Toast.show(error.message || '无法读取图片。', { icon: 'triangle-exclamation-point' });
             } finally {
                 if (STATE.imageReadToken === token) STATE.imageReadToken = null;
             }
@@ -17988,20 +18016,8 @@ const App = {
             if(modal) modal.classList.add('hidden');
         });
 
-        // ★ 发帖和点赞概率共用同一套滑块/数字框同步逻辑，保存时再做最终夹取。
-        const bindMomentProbabilityPair = (rangeId, inputId) => {
-            const range = document.getElementById(rangeId);
-            const input = document.getElementById(inputId);
-            range?.addEventListener('input', () => {
-                if (input) input.value = range.value;
-            });
-            input?.addEventListener('input', () => {
-                const value = Math.max(0, Math.min(100, parseInt(input.value, 10) || 0));
-                if (range) range.value = value;
-            });
-        };
-        bindMomentProbabilityPair('m-setting-auto-probability-range', 'm-setting-auto-probability');
-        bindMomentProbabilityPair('m-setting-auto-like-probability-range', 'm-setting-auto-like-probability');
+        this.bindProbabilityPair(document.getElementById('m-setting-auto-probability-range'), document.getElementById('m-setting-auto-probability'));
+        this.bindProbabilityPair(document.getElementById('m-setting-auto-like-probability-range'), document.getElementById('m-setting-auto-like-probability'));
 
         // ==========================================
         // 朋友圈头部交互 (修改背景、头像、签名)

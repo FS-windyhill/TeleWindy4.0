@@ -68,6 +68,11 @@ const ForumRules = (() => {
     function replyCount(random = Math.random) {
         return 3 + Math.floor(random() * 3);
     }
+    // ★ 没设置过的旧存档沿用每次发言都尝试回复的行为。
+    function replyProbability(value) {
+        const number = value == null || value === '' ? 100 : Number(value);
+        return Number.isFinite(number) ? Math.min(100, Math.max(0, Math.round(number))) : 100;
+    }
 
     function candidates(bar, post, random = Math.random, now = Date.now(), rows = [], count = replyCount(random)) {
         const recent = rows.slice(-25);
@@ -221,6 +226,6 @@ const ForumRules = (() => {
         }
     }
 
-    return { behaviors, writing, memberInstruction, traits, replyCount, candidates, suggest, validateImport, validateBackup };
+    return { behaviors, writing, memberInstruction, traits, replyCount, replyProbability, candidates, suggest, validateImport, validateBackup };
 })();
 if (typeof module !== 'undefined') module.exports = ForumRules;

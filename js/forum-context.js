@@ -10,7 +10,6 @@ const ForumContext = {
             for (const [mid, link] of Object.entries(bar.links)) {
                 if (
                     link.enabled &&
-                    (Forum.settings.enabledContacts || []).includes(contactId) &&
                     link.contactId === contactId &&
                     STATE.contacts.some((c) => c.id === contactId)
                 )
@@ -119,8 +118,8 @@ const ForumContext = {
                 if (
                     !batch ||
                     !link?.enabled ||
-                    !(Forum.settings.enabledContacts || []).includes(snapshot.contactId) ||
                     link.contactId !== snapshot.contactId ||
+                    !STATE.contacts.some((c) => c.id === snapshot.contactId) ||
                     batch.consumed.includes(snapshot.turnId)
                 )
                     return;

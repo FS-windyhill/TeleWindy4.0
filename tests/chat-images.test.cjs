@@ -34,6 +34,32 @@ test('多选和追加共用三张上限，超量与读取失败不会改动旧�
     await assert.rejects(images.append(current, [file], async () => { throw Error('读取失败'); }), /读取失败/);
     assert.deepEqual(current, ['a']);
 });
+test('大图只编码一次，长边限制为 2560，只有更小的结果进入附件', async () => {
+    const original = new Blob([new Uint8Array(1024 * 1024)], { type: 'image/jpeg' });
+    let encoded = new Blob(['smaller'], { type: 'image/jpeg' });
+    const size = [], revoked = [];
+    const canvas = {
+        getContext: () => ({ drawImage: (...args) => size.push(args.slice(-2)) }),
+        toBlob(callback, type, quality) {
+            assert.equal(type, 'image/jpeg');
+            assert.equal(quality, 0.92);
+            callback(encoded);
+        }
+    };
+    const context = vm.createContext({
+        document: { createElement: () => canvas },
+        URL: { createObjectURL: () => 'blob:sample', revokeObjectURL: (url) => revoked.push(url) },
+        Image: class { naturalWidth = 3200; naturalHeight = 1600; async decode() {} }
+    });
+    const helper = vm.runInContext(fs.readFileSync('js/chat-images.js', 'utf8') + '\nChatImages', context);
+    const compressed = await helper.append([], [original], async (file) => file === encoded ? 'compressed-url' : 'original-url');
+    assert.deepEqual(Array.from(compressed), ['compressed-url']);
+    assert.deepEqual(size[0], [2560, 1280]);
+    assert.deepEqual(revoked, ['blob:sample']);
+    encoded = new Blob([new Uint8Array(original.size + 1)], { type: 'image/jpeg' });
+    const unchanged = await helper.append([], [original], async (file) => file === original ? 'original-url' : 'compressed-url');
+    assert.deepEqual(Array.from(unchanged), ['original-url']);
+});
 
 function groupHarness() {
     const notices = [];

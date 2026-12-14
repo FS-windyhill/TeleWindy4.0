@@ -17,6 +17,7 @@ function setup() {
         clearTimeout,
         Blob,
         document: { addEventListener() {} },
+        IDBKeyRange: { bound: (first, last) => ({ first, last }) },
         CONFIG: { FORUM_INJECT_COUNT: 3, FORUM_RECENT_REPLY_LIMIT: 5, STORAGE_KEY: 'contacts' },
         STATE: {
             settings: { API_PRESETS: [{ name: '独立', url: 'https://test.invalid', key: 'test', model: 'fake' }] },
@@ -32,6 +33,31 @@ function setup() {
             })
         },
         DB: {
+            storeName: 'store',
+            async open() {
+                return {
+                    close() {},
+                    transaction() {
+                        const tx = {};
+                        let queued = 0;
+                        const request = (read) => {
+                            const req = {};
+                            queued++;
+                            queueMicrotask(() => {
+                                req.result = read();
+                                req.onsuccess();
+                                if (!--queued) tx.oncomplete();
+                            });
+                            return req;
+                        };
+                        tx.objectStore = () => ({
+                            get: (key) => request(() => data.get(key)),
+                            count: ({ first, last }) => request(() => [...data.keys()].filter((key) => key >= first && key <= last).length)
+                        });
+                        return tx;
+                    }
+                };
+            },
             async get(key) {
                 return structuredClone(data.get(key));
             },
@@ -70,7 +96,7 @@ function setup() {
     storage.list = async () =>
         [...data].filter(([k]) => /^TW_FORUM_V1:[^:]+:meta$/.test(k)).map(([, v]) => structuredClone(v));
     const forum = get('Forum');
-    forum.settings = { preset: '独立', enabledContacts: ['cid'] };
+    forum.settings = { preset: '独立' };
     return {
         ctx,
         get,
@@ -206,8 +232,301 @@ test('过期实例、版本冲突、取消授权均不允许旧结果覆盖', as
         })
     );
     assert.equal(h.data.get(h.storage.key(b.id)).name, '种花吧');
-    h.forum.settings.enabledContacts = [];
+    b.links[b.members[1].id].enabled = false;
     assert.throws(() => h.forum.checkSpeakers(b, [{ id: b.members[1].id }]));
+});
+test('旧全局名单只迁移一次，保留各吧实际开启的账号', async () => {
+    const h = setup(), b = bar(h);
+    const disabled = 'other-member';
+    b.links[disabled] = { contactId: 'legacy-disabled', enabled: true, recognized: true };
+    h.data.set(h.storage.key(b.id), structuredClone(b));
+    const key = h.storage.prefix + 'settings';
+    h.data.set(key, { name: '玩家', enabledContacts: ['cid'] });
+    const settings = await h.storage.migrateContactPermissions();
+    assert.equal(settings.enabledContacts, undefined);
+    const saved = h.data.get(h.storage.key(b.id));
+    assert.equal(saved.links[b.members[1].id].enabled, true);
+    assert.deepEqual(saved.links[disabled], { contactId: 'legacy-disabled', enabled: false, recognized: true });
+    assert.equal(saved.version, b.version + 1);
+    await h.storage.migrateContactPermissions();
+    assert.equal(h.data.get(h.storage.key(b.id)).version, saved.version);
+});
+test('发帖后留在吧内列表，空标题留在编辑器；进入帖子后仍可发布楼中楼', async () => {
+    const h = setup(), b = bar(h);
+    const nodes = new Map(), node = (id) => {
+        if (!nodes.has(id)) nodes.set(id, { value: '', hidden: false, textContent: '', scrollTop: 0, focus() {} });
+        return nodes.get(id);
+    };
+    const dialog = node('forum-dialog'), form = node('form');
+    let fields = {}, simulation, publishedId;
+    h.ctx.FormData = class { *[Symbol.iterator]() { yield* Object.entries(fields); } };
+    h.ctx.Toast = { show(message, options) { node('toast').value = { message, options }; } };
+    Object.assign(dialog, {
+        querySelector: node,
+        showModal() { this.open = true; },
+        close() { this.open = false; this.onclose(); }
+    });
+    form.querySelector = node;
+    h.forum.$ = node;
+    h.forum.render = async () => {};
+    h.forum.simulate = async (target, bar, post) => {
+        simulation = target;
+        publishedId = post.id;
+        assert.ok(await h.storage.get(bar.id, 'post:' + publishedId));
+    };
+    h.forum.mode = 'bar'; h.forum.bar = b; h.forum.route = 1;
+    h.ctx.App.inlineSearchStates = { forum: { ownerId: 'old-filter' } };
+    const submit = () => form.onsubmit({ preventDefault() {} });
+    const publishing = h.forum.compose();
+    fields = { title: ' ', text: '第一篇正文' };
+    await submit();
+    assert.equal(dialog.open, true);
+    assert.match(node('[role=alert]').textContent, /标题/);
+    assert.equal(node('toast').value.options.icon, 'triangle-exclamation-point');
+    fields.title = '我的第一帖';
+    await submit();
+    await publishing;
+    const first = await h.storage.get(b.id, 'post:' + publishedId);
+    assert.equal(first.author, 'player');
+    assert.equal(first.title, fields.title);
+    assert.equal(h.forum.mode, 'bar');
+    assert.equal(h.forum.post, null);
+    assert.equal(h.forum.route, 1);
+    assert.equal(h.ctx.App.inlineSearchStates.forum.ownerId, null);
+    assert.equal(simulation.parent, null);
+    assert.equal(dialog.open, false);
+
+    await h.forum.read(publishedId);
+    h.storage.recent = async () => [...h.data].filter(([key]) => key.startsWith(h.storage.key(b.id, 'reply:'))).map(([, row]) => row);
+    h.forum.settings.replyProbability = 0;
+    simulation = undefined;
+    fields = { text: '回主楼' };
+    const reply = h.forum.compose();
+    await submit(); await reply;
+    const [mainReply] = await h.storage.recent();
+    fields = { text: '回楼中楼' };
+    const nested = h.forum.compose(mainReply.id);
+    await submit(); await nested;
+    const rows = await h.storage.recent();
+    assert.equal(rows[1].parent, mainReply.id);
+    assert.equal(h.forum.post.generatedReplies, false);
+    assert.equal(simulation, undefined);
+});
+test('新帖自动生成回复时刷新吧内列表，保持当前页面和滚动位置', async () => {
+    const h = setup(), b = bar(h);
+    const post = { id: 'published', title: '新主题', body: '正文', author: 'player', expanded: true, replyCount: 0 };
+    h.data.set(h.storage.key(b.id, 'post:' + post.id), structuredClone(post));
+    const notice = { textContent: '' };
+    h.forum.$ = () => notice;
+    Object.assign(h.forum, { bar: b, mode: 'bar', route: 1, page: 1 });
+    h.storage.recent = async () => [];
+    h.model.simulate = async () => ({
+        replies: [{ author: 'm0', parent: null, text: '吧友回复', alias: 'r0' }],
+        speakers: [{ id: b.members[1].id, alias: 'm0' }]
+    });
+    let rendered = 0, refreshed = 0;
+    h.forum.refreshReplyBadge = async () => { refreshed++; };
+    h.forum.render = async () => {
+        rendered++;
+        const saved = await h.storage.get(b.id, 'post:' + post.id);
+        assert.equal(saved.replyCount, 1);
+        assert.equal(saved.generatedReplies, true);
+    };
+    await h.forum.simulate({ parent: null }, b, post);
+    assert.equal(rendered, 1);
+    assert.equal(refreshed, 1);
+    assert.equal(h.forum.mode, 'bar');
+    assert.equal(h.forum.post, null);
+    assert.equal(h.forum.page, 1);
+});
+test('探索页显示论坛未读回复数，旧查询不能覆盖读完后的角标', async () => {
+    const h = setup(), b = bar(h);
+    let hidden = true, label, finishOld;
+    const badge = { textContent: '', classList: { toggle(_class, value) { hidden = value; } } };
+    const entry = { setAttribute(_name, value) { label = value; } };
+    h.forum.$ = (id) => id === 'explore-forum-unread-dot' ? badge : entry;
+    const bars = [b];
+    h.storage.list = async () => bars;
+    h.storage.unreadReplies = async (input) => {
+        assert.equal(input, bars);
+        return 3;
+    };
+    await h.forum.refreshReplyBadge();
+    assert.equal(badge.textContent, '3');
+    assert.equal(hidden, false);
+    assert.match(label, /3 条未读回复/);
+    let startOld;
+    const started = new Promise((resolve) => { startOld = resolve; });
+    h.storage.unreadReplies = () => new Promise((resolve) => { finishOld = resolve; startOld(); });
+    const old = h.forum.refreshReplyBadge();
+    await started;
+    h.storage.unreadReplies = async () => 0;
+    await h.forum.refreshReplyBadge();
+    finishOld(3);
+    await old;
+    assert.equal(badge.textContent, '');
+    assert.equal(hidden, true);
+    assert.equal(label, '兴趣论坛');
+});
+test('卡片空白区与标题同路由，保留置顶、作者和搜索命中楼层的入口', () => {
+    const h = setup(), calls = [];
+    h.forum.action = async (...args) => { calls.push(args); };
+    h.forum.read = async (...args) => { calls.push(args); };
+    const click = ({ primary, child, interactive = false }) => {
+        const card = { querySelector: () => ({ dataset: primary }) };
+        const target = { closest(selector) {
+            if (selector === '[data-forum]') return child && { dataset: child };
+            if (selector === '.forum-link-card') return card;
+            if (selector.startsWith('a, button')) return interactive ? {} : null;
+            return null;
+        } };
+        h.forum.handleBodyClick({ target });
+    };
+    const bar = { forum: 'bar', id: 'bar' }, post = { forum: 'post', id: 'post' };
+    click({ primary: bar });
+    click({ primary: bar, child: { forum: 'up', id: bar.id }, interactive: true });
+    click({ primary: post });
+    click({ primary: post, child: { forum: 'member', id: 'author' }, interactive: true });
+    click({ primary: { forum: 'profile-post', id: 'post', row: 'row', sequence: '52', bar: 'bar' } });
+    click({ primary: post, interactive: true });
+    h.ctx.document.getSelection = () => ({ type: 'Range', containsNode: () => true });
+    click({ primary: post });
+    assert.deepEqual(calls, [
+        ['bar', 'bar'], ['up', 'bar'], ['post', 'post'], ['member', 'author'], ['post', 'row', 52, 'bar']
+    ]);
+});
+test('创建或重复加入都是在首页显示吧，只有新吧调用生成', async () => {
+    const h = setup();
+    const surface = { style: { display: 'flex' }, textContent: '' };
+    h.forum.$ = () => surface;
+    h.forum.mode = 'home';
+    h.forum.route = 1;
+    h.forum.inputForm = async () => ({ name: '新主题吧', description: '' });
+    h.forum.enter = () => assert.fail('加入后直接进入了吧');
+    let calls = 0, renders = 0;
+    h.model.initialize = async () => {
+        calls++;
+        return { culture: '交流', activity: 'low', members: [], projects: [], relations: [], posts: [] };
+    };
+    h.forum.render = async () => {
+        renders++;
+        assert.equal((await h.storage.list())[0].name, '新主题吧');
+    };
+    await h.forum.joinDialog();
+    await h.forum.joinDialog();
+    assert.equal(calls, 1);
+    assert.equal(renders, 1);
+    assert.equal(h.forum.mode, 'home');
+    assert.equal(h.forum.route, 1);
+    assert.equal(h.forum.bar, null);
+});
+test('正文最多并行三帖，重复请求合并，换页和吧版本更新不影响其他帖保存', async () => {
+    const h = setup(), b = bar(h);
+    const seed = (id) => ({
+        id, title: id, summary: '摘要', author: b.members[1].id, createdAt: 1,
+        lastAt: 2, historyCount: 1, replyCount: 1, expanded: false
+    });
+    const ids = ['one', 'two', 'three', 'four'];
+    const postKey = (id) => h.storage.key(b.id, 'post:' + id);
+    ids.forEach((id) => h.data.set(postKey(id), seed(id)));
+    const node = { style: { display: 'flex' }, textContent: '' };
+    const toasts = [];
+    h.ctx.Toast = { show: (message, options) => toasts.push([message, options.icon]) };
+    h.forum.$ = () => node;
+    h.forum.render = async () => {};
+    Object.assign(h.forum, { bar: b, mode: 'post', route: 0, busy: true });
+
+    // ★ 模拟多个实际在途模型请求，手动控制返回顺序和切页时机。
+    const requests = new Map(), started = new Map();
+    ids.forEach((id) => {
+        started.set(id, new Promise((resolve) => requests.set(id, { start: resolve, calls: 0 })));
+    });
+    h.model.expand = async (_settings, _bar, post) => {
+        const request = requests.get(post.id);
+        request.calls++;
+        request.start();
+        return new Promise((resolve) => {
+            request.finish = () => resolve({
+                body: '正文 ' + post.id,
+                speakers: [{ id: b.members[1].id, alias: 'm0' }],
+                replies: [{ author: 'm0', parent: null, text: '历史回复', alias: 'r0' }]
+            });
+        });
+    };
+    const load = (id) => {
+        h.forum.post = seed(id);
+        h.forum.route++;
+        return h.forum.loadPost();
+    };
+    const first = load('one');
+    await load('one');
+    const second = load('two'), third = load('three');
+    await Promise.all(ids.slice(0, 3).map((id) => started.get(id)));
+    await load('four');
+    assert.deepEqual(toasts.at(-1), ['最多同时加载3处帖子', 'triangle-exclamation-point']);
+    assert.equal(requests.get('one').calls, 1);
+    assert.equal(requests.get('four').calls, 0);
+    await assert.rejects(h.storage.beginPostExpansion(b, 'four'), /最多同时加载3处帖子/);
+    await assert.rejects(h.storage.beginPostExpansion(b, 'one'), /另一个页面加载/);
+
+    await h.storage.update(b, (current) => { current.paused = true; });
+    requests.get('two').finish();
+    await second;
+    assert.equal(h.forum.post.id, 'four');
+    const fourth = load('four');
+    await started.get('four');
+    h.data.delete(postKey('three'));
+    requests.get('three').finish();
+    requests.get('one').finish();
+    await Promise.all([third, first]);
+    assert.equal(h.forum.post.id, 'four');
+    requests.get('four').finish();
+    await fourth;
+    assert.equal(h.forum.post.body, '正文 four');
+    assert.equal(h.data.has(postKey('three')), false);
+    for (const id of ['one', 'two', 'four']) {
+        assert.equal(h.data.get(postKey(id)).generatedReplies, true);
+        assert.equal(h.data.get(h.storage.key(b.id, `reply:${id}:0000000000`)).text, '历史回复');
+    }
+    assert.equal(h.data.get(h.storage.key(b.id)).version, b.version + 1);
+    assert.equal(h.data.has(h.storage.expansionSlotsKey), false);
+    assert.equal(h.forum.loadingPosts.size, 0);
+});
+test('正文在途时撤销角色权限，结果不入库且释放名额', async () => {
+    const h = setup(), b = bar(h), member = b.members[1];
+    const post = { id: 'seed', author: member.id, expanded: false, historyCount: 0 };
+    const key = h.storage.key(b.id, 'post:' + post.id);
+    h.data.set(key, structuredClone(post));
+    const node = { style: { display: 'flex' }, textContent: '' };
+    h.forum.$ = () => node;
+    h.forum.render = async () => {};
+    Object.assign(h.forum, { bar: b, mode: 'post', post, route: 1 });
+    h.model.expand = async () => {
+        await h.storage.update(b, (saved) => { saved.links[member.id].enabled = false; });
+        return { body: '迟到的正文', replies: [], speakers: [{ id: member.id, alias: 'op' }] };
+    };
+    await h.forum.loadPost();
+    assert.equal(h.data.get(key).expanded, false);
+    assert.match(node.textContent, /参与权限已变化/);
+    assert.equal(h.data.has(h.storage.expansionSlotsKey), false);
+});
+test('命中的回复必须指向本次发言，0% 的续写过滤掉直接回复玩家的分支', async () => {
+    const h = setup(), b = bar(h);
+    const post = { title: '主题', body: '正文', author: 'player' };
+    const row = { id: 'my-reply', text: '玩家的新楼层', author: 'player', parent: null };
+    const old = { id: 'other-reply', text: '吧友的旧发言', author: b.members[1].id, parent: null };
+    let responseParent = row.id;
+    h.model.request = async () => ({ replies: [{ text: '模型回复', parent: responseParent }] });
+    const target = { parent: row.id };
+    const direct = await h.model.simulate({}, b, post, [old, row], target);
+    assert.equal(direct.replies[0].parent, row.id);
+    responseParent = old.id;
+    await assert.rejects(h.model.simulate({}, b, post, [old, row], target), /本次的发言/);
+    const ambient = await h.model.simulate({ replyProbability: 0 }, b, post, [old, row]);
+    assert.equal(ambient.replies[0].parent, old.id);
+    responseParent = null;
+    const muted = await h.model.simulate({ replyProbability: 0 }, b, post, [old, row]);
+    assert.equal(muted.replies.length, 0);
 });
 test('楼层与楼中楼连续编号，批次按接收方独立保存', () => {
     const h = setup(),
@@ -216,7 +535,7 @@ test('楼层与楼中楼连续编号，批次按接收方独立保存', () => {
         second = h.engine.member({ name: '第二人', persona: '人物' }, Date.now());
     b.members.push(second);
     b.links[second.id] = { contactId: 'cid2', enabled: true };
-    h.forum.settings.enabledContacts.push('cid2');
+    h.ctx.STATE.contacts.push({ id: 'cid2' });
     const p = { id: 'post', title: '测试', author: m.id, createdAt: Date.now(), lastAt: Date.now(), replyCount: 0 };
     const records = new Map();
     h.forum.writeReplies(
@@ -261,16 +580,63 @@ test('只为直接回复玩家的已保存发言记录通知，读到旧位置�
     store.put(b, h.storage.key(b.id));
     await h.storage.markRepliesSeen([initial]);
     assert.equal(await h.storage.unreadReplies([b]), 1);
+    h.data.delete(h.storage.key(b.id, 'notice:000000000003'));
+    assert.equal(await h.storage.unreadReplies([b]), 0, '删除通知后不把序号空洞算作未读');
     await h.storage.markRepliesSeen([b]);
     await h.storage.markRepliesSeen([initial]);
     assert.equal(await h.storage.unreadReplies([b]), 0);
 });
-test('在全局取消参与后，仅有本吧勾选不能再为该联系人记录私聊背景', () => {
+test('单帖清回复或删除只清本帖记录和通知，旧生成快照不能写回', async () => {
+    const h = setup(), b = bar(h);
+    const post = { id: 'target', expanded: true, body: '保留正文', createdAt: 1, lastAt: 2, replyCount: 1 };
+    const key = (tail) => h.storage.key(b.id, tail);
+    for (const [tail, value] of [
+        ['post:target', post], ['post:other', { id: 'other' }],
+        ['reply:target:0000000000', { id: 'old-reply' }], ['reply:other:0000000000', { id: 'other-reply' }],
+        ['batch:legacy', { id: 'member:old-reply' }], ['batch:new', { postId: 'target' }], ['batch:other', { postId: 'other' }],
+        ['notice:000000000001', { postId: 'target' }], ['notice:000000000002', { postId: 'other' }],
+        ['op:reply:target', { owner: 'old-request' }]
+    ]) h.data.set(key(tail), structuredClone(value));
+    const atomic = h.storage.atomic;
+    h.storage.atomic = (keys, change) => atomic(keys, (values, store) => {
+        const pending = [];
+        store.openCursor = ({ first, last }) => {
+            const request = {};
+            const keys = [...h.data.keys()].filter((key) => key >= first && key <= last);
+            const visit = () => {
+                const next = keys.shift();
+                request.result = next ? { value: h.data.get(next), delete: () => store.delete(next), continue: () => pending.push(visit) } : null;
+                request.onsuccess();
+            };
+            pending.push(visit);
+            return request;
+        };
+        const result = change(values, store);
+        while (pending.length) pending.shift()();
+        return result;
+    });
+    const updated = await h.storage.removePostContent(b, post, false);
+    const saved = h.data.get(key('post:target'));
+    assert.equal(saved.body, post.body);
+    assert.equal(saved.replyCount, 0);
+    assert.equal(saved.generatedReplies, false);
+    assert.equal(h.data.has(key('reply:target:0000000000')), false);
+    assert.equal(h.data.has(key('batch:legacy')), false);
+    assert.equal(h.data.has(key('batch:new')), false);
+    assert.equal(h.data.has(key('notice:000000000001')), false);
+    assert.equal(h.data.has(key('op:reply:target')), false);
+    await assert.rejects(h.storage.update(b, () => assert.fail('旧版本仍可写入')), /存档已变化/);
+    await h.storage.removePostContent(updated, saved, true);
+    assert.equal(h.data.has(key('post:target')), false);
+    for (const tail of ['post:other', 'reply:other:0000000000', 'batch:other', 'notice:000000000002'])
+        assert.equal(h.data.has(key(tail)), true);
+});
+test('单吧开关独立控制能否为联系人记录私聊背景', () => {
     const h = setup(),
         b = bar(h),
         m = b.members[1],
         records = [];
-    h.forum.settings.enabledContacts = [];
+    b.links[m.id].enabled = false;
     h.forum.addBatch(b, { title: '旧主题', author: m.id }, { id: 'r', author: 'player', text: '玩家发言' }, [], {
         put: (v) => records.push(v)
     });
@@ -318,7 +684,8 @@ test('三轮表：重生成与失败不多扣，新批次独立持续，第四�
     const four = await h.context.context('cid', 'four');
     assert.ok(!four.prompt.includes('A内容'));
     assert.ok(four.prompt.includes('B内容'));
-    h.forum.settings.enabledContacts = [];
+    b.links[mid].enabled = false;
+    h.data.set(h.storage.key(b.id), structuredClone(b));
     assert.equal(await h.context.context('cid', 'three'), null);
 });
 test('没有论坛来源时零写入，0轮关闭，快照只存引用', async () => {
@@ -427,9 +794,10 @@ test('种子首次展开严格保留历史回复数，撤销联系人不发送�
         return JSON.stringify({ body: '历史正文', replies: [] });
     };
     const p = { id: 'seed', author: m.id, title: '旧帖', summary: '公开梗概', historyCount: 1 };
-    await assert.rejects(h.model.expand({ preset: '独立', enabledContacts: ['cid'] }, b, p));
+    await assert.rejects(h.model.expand({ preset: '独立' }, b, p));
     assert.equal(calls, 1);
-    await assert.rejects(h.model.expand({ preset: '独立', enabledContacts: [] }, b, p));
+    b.links[m.id].enabled = false;
+    await assert.rejects(h.model.expand({ preset: '独立' }, b, p));
     assert.equal(calls, 1);
 });
 test('动态事件拒绝重复目标，零活动合法，发言人数不足时不补人或重复发言', async () => {

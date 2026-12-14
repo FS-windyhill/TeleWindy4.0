@@ -3,6 +3,16 @@
 // =========================================
 const ForumStorage = {
     prefix: 'TW_FORUM_V1:',
+    expansionLimit: 3,
+    get expansionLimitHint() {
+        return `最多同时加载${this.expansionLimit}处帖子`;
+    },
+    get expansionSlotsKey() {
+        return this.prefix + 'expand-slots';
+    },
+    isExpansionLockKey(key) {
+        return key === this.expansionSlotsKey || /^TW_FORUM_V1:[^:]+:op:expand:/.test(key);
+    },
     key(id, tail = 'meta') {
         return `${this.prefix}${id}:${tail}`;
     },
@@ -82,7 +92,7 @@ const ForumStorage = {
         // ★ 无联系人参与时不读取整份聊天记录。添加联系人时，调用方通过 extra 显式请求。
         const contactKeys = Object.keys(bar.links || {}).length ? [CONFIG.STORAGE_KEY] : [];
         return this.atomic(
-            [...new Set([key, 'TW_FORUM_V1:settings', ...contactKeys, ...extra])],
+            [...new Set([key, ...contactKeys, ...extra])],
             (values, store) => {
                 const current = values[key];
                 if (!current || current.instance !== bar.instance || current.version !== bar.version)
@@ -93,6 +103,28 @@ const ForumStorage = {
                 return current;
             }
         );
+    },
+    async migrateContactPermissions() {
+        const settingsKey = this.prefix + 'settings';
+        const keys = (await this.list()).map((bar) => this.key(bar.id));
+        return this.atomic([settingsKey, ...keys], (values, store) => {
+            const settings = values[settingsKey];
+            if (!Array.isArray(settings?.enabledContacts)) return settings;
+            // ★ 取消全局开关时保留旧档实际生效的权限，曾被全局停用的账号等玩家在本吧重新启用。
+            const allowed = new Set(settings.enabledContacts);
+            for (const key of keys) {
+                const bar = values[key];
+                if (!bar) continue;
+                const revoked = Object.values(bar.links).filter((link) => link.enabled && !allowed.has(link.contactId));
+                if (!revoked.length) continue;
+                revoked.forEach((link) => { link.enabled = false; });
+                bar.version++;
+                store.put(bar, key);
+            }
+            delete settings.enabledContacts;
+            store.put(settings, settingsKey);
+            return settings;
+        });
     },
     // ★ sequence 是补零后的连续编号，可直接定位分页起点。只读一页不需要把全帖先加载到 JS。
     async range(prefix, first = '', limit) {
@@ -115,13 +147,45 @@ const ForumStorage = {
     async replies(id, postId, start = 0, limit) {
         return this.range(this.key(id, `reply:${postId}:`), String(start).padStart(10, '0'), limit);
     },
-    // ★ 未读只查询每个吧的已读位置，首页不用读取帖子和回复正文。
+    async hasGeneratedReplies(id, post, current) {
+        if (!post.expanded || !post.replyCount) return false;
+        if (typeof post.generatedReplies === 'boolean') return post.generatedReplies;
+        if (post.historyCount || (post.lastAuthor && post.lastAuthor !== 'player')) return true;
+        // ★ 老存档没有标记时只检查这页会展示的帖子，作者匹配即停止读取。
+        let generated = false;
+        await this.scanReplies(id, post.id, (row) => {
+            generated = row.author !== 'player';
+            return !generated;
+        }, current);
+        return generated;
+    },
+    // ★ 只在通知索引里按已读位置计数，首页不用读取帖子和回复正文。
     async unreadReplies(bars) {
-        const counts = await Promise.all(bars.filter((bar) => bar.noticeSequence).map(async (bar) => {
-            const seen = await this.get(bar.id, 'notice-seen') || 0;
-            return Math.max(0, bar.noticeSequence - seen);
-        }));
-        return counts.reduce((total, count) => total + count, 0);
+        const active = bars.filter((bar) => bar.noticeSequence);
+        if (!active.length) return 0;
+        const db = await DB.open();
+        try {
+            return await new Promise((resolve, reject) => {
+                const tx = db.transaction(DB.storeName, 'readonly');
+                const store = tx.objectStore(DB.storeName);
+                let total = 0;
+                for (const bar of active) {
+                    const seen = store.get(this.key(bar.id, 'notice-seen'));
+                    seen.onsuccess = () => {
+                        const next = (seen.result || 0) + 1;
+                        if (next > bar.noticeSequence) return;
+                        // ★ 删帖会留下序号空洞，只数仍存在的通知。
+                        const key = (n) => this.key(bar.id, 'notice:' + String(n).padStart(12, '0'));
+                        const count = store.count(IDBKeyRange.bound(key(next), key(bar.noticeSequence)));
+                        count.onsuccess = () => { total += count.result; };
+                    };
+                }
+                tx.oncomplete = () => resolve(total);
+                tx.onabort = () => reject(tx.error);
+            });
+        } finally {
+            db.close();
+        }
     },
     async markRepliesSeen(bars) {
         const active = bars.filter((bar) => bar.noticeSequence);
@@ -248,9 +312,51 @@ const ForumStorage = {
         });
         return { key, owner };
     },
+    async beginPostExpansion(bar, postId) {
+        const barKey = this.key(bar.id);
+        const postKey = this.key(bar.id, 'post:' + postId);
+        const key = this.key(bar.id, 'op:expand:' + postId);
+        const slotKey = this.expansionSlotsKey;
+        const owner = ForumEngine.id();
+        return this.atomic([barKey, postKey, key, slotKey], (values, store) => {
+            const latest = values[barKey], post = values[postKey];
+            if (latest?.instance !== bar.instance || !post) throw Error('帖子已删除');
+            if (post.expanded) return { bar: latest, post };
+            const now = Date.now();
+            if (values[key]?.until > now) throw Error('这个帖子已在另一个页面加载');
+            // ★ 限额和单帖锁在同一事务内分配，多个标签页也共用三个名额。
+            const active = (values[slotKey] || []).filter((item) => item.until > now);
+            if (active.length >= this.expansionLimit) throw Error(this.expansionLimitHint);
+            const lock = { owner, until: now + 180000 };
+            store.put(lock, key);
+            store.put([...active, lock], slotKey);
+            return { bar: latest, post, lease: { key, owner, slotKey } };
+        });
+    },
+    async finishPostExpansion(bar, postId, lease, write) {
+        const barKey = this.key(bar.id), postKey = this.key(bar.id, 'post:' + postId);
+        const contactKeys = Object.keys(bar.links).length ? [CONFIG.STORAGE_KEY] : [];
+        return this.atomic([barKey, postKey, lease.key, ...contactKeys], (values, store) => {
+            const latest = values[barKey], post = values[postKey], lock = values[lease.key];
+            if (latest?.instance !== bar.instance || !post) throw Error('帖子已删除');
+            if (post.expanded) return post;
+            if (lock?.owner !== lease.owner || lock.until <= Date.now()) throw Error('帖子加载已过期，请重试');
+            // ★ 历史展开只改这一帖和它的楼层。吧版本留给社区资料和实时动态，其他帖可独立提交。
+            write(latest, post, store, values);
+            store.put(post, postKey);
+            return post;
+        });
+    },
     async release(lease) {
-        await this.atomic([lease.key], (v, s) => {
+        const keys = lease.slotKey ? [lease.key, lease.slotKey] : [lease.key];
+        await this.atomic(keys, (v, s) => {
             if (v[lease.key]?.owner === lease.owner) s.delete(lease.key);
+            if (lease.slotKey) {
+                const now = Date.now();
+                const active = (v[lease.slotKey] || []).filter((item) => item.owner !== lease.owner && item.until > now);
+                if (active.length) s.put(active, lease.slotKey);
+                else s.delete(lease.slotKey);
+            }
         });
     },
     async snapshot(id) {
@@ -292,6 +398,58 @@ const ForumStorage = {
             store.put(latest, key);
             return latest;
         });
+    },
+    async removePostContent(bar, post, deletePost) {
+        const postKey = this.key(bar.id, 'post:' + post.id);
+        const range = (kind) => {
+            const prefix = this.key(bar.id, kind);
+            return IDBKeyRange.bound(prefix, prefix + '\uffff');
+        };
+        return this.update(bar, (latest, store, values) => {
+            const saved = values[postKey];
+            if (!saved) throw Error('帖子已删除');
+            if (!deletePost && !saved.expanded) throw Error('请先加载帖子内容');
+            if (deletePost) store.delete(postKey);
+            else {
+                saved.replyCount = saved.directCount = saved.historyCount = 0;
+                saved.lastAt = saved.createdAt;
+                saved.generatedReplies = false;
+                delete saved.older;
+                delete saved.lastAuthor;
+                store.put(saved, postKey);
+            }
+            // ★ 通知和注入片段跟楼层同事务删除。旧片段靠回复 ID 关联，没有 postId。
+            const replyIds = new Set();
+            const replies = store.openCursor(range(`reply:${post.id}:`));
+            replies.onsuccess = () => {
+                const row = replies.result;
+                if (row) {
+                    replyIds.add(row.value.id);
+                    row.delete();
+                    row.continue();
+                    return;
+                }
+                const batches = store.openCursor(range('batch:'));
+                batches.onsuccess = () => {
+                    const cursor = batches.result;
+                    if (!cursor) return;
+                    const batch = cursor.value;
+                    if (batch.postId === post.id || (!batch.postId && replyIds.has(batch.id.split(':').at(-1))))
+                        cursor.delete();
+                    cursor.continue();
+                };
+            };
+            const notices = store.openCursor(range('notice:'));
+            notices.onsuccess = () => {
+                const row = notices.result;
+                if (!row) return;
+                if (row.value.postId === post.id) row.delete();
+                row.continue();
+            };
+            // ★ 吧版本随事务递增，已发出的旧生成请求不能把删除内容写回。
+            store.delete(this.key(latest.id, 'op:reply:' + post.id));
+            store.delete(this.key(latest.id, 'op:expand:' + post.id));
+        }, [postKey]);
     },
     async remove(bar) {
         const key = this.key(bar.id);

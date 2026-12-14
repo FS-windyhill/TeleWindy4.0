@@ -682,7 +682,7 @@ const GroupChat = {
             draft.image = image;
             if (this.currentId === id) this.el('group-chat-draft').focus();
         } catch (error) {
-            if (this.imageDrafts.get(id) === draft) Toast.show(error.message || '无法读取图片。', { icon: 'warning' });
+            if (this.imageDrafts.get(id) === draft) Toast.show(error.message || '无法读取图片。', { icon: 'triangle-exclamation-point' });
         } finally {
             draft.loading = false;
             if (this.currentId === id) this.renderImagePreview();

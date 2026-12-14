@@ -3,19 +3,26 @@
 // =========================================
 const ForumModel = {
     writing: ForumRules.writing,
+    apiSettings(settings) {
+        // ★ 只有明确选择跟随全局时才用主设置。已删除的独立预设继续报错，以免发给错误接口。
+        if (settings.preset) {
+            const preset = (STATE.settings.API_PRESETS || []).find((p) => p.name === settings.preset);
+            if (!preset) throw Error('所选论坛 API 预设已删除，请重新选择');
+            if (!preset.url || !preset.key || !preset.model) throw Error('论坛 API 预设配置缺失');
+        }
+        const config = App.buildChatRequestSettings({ id: '', linkedPresetName: settings.preset || '' });
+        if (!config.API_URL || !config.API_KEY || !config.MODEL)
+            throw Error(settings.preset ? '论坛 API 预设配置缺失' : '请先在主设置填写并保存全局 API 配置');
+        return config;
+    },
     async request(settings, task, data, schema) {
-        // ★ 按稳定预设名字查找，不因列表重排误用 API，也不回退到主 API。
-        const preset = (STATE.settings.API_PRESETS || []).find((p) => p.name === settings.preset);
-        if (!settings.preset || !preset) throw Error('请在论坛设置中重新选择独立 API 预设');
-        if (!preset.url || !preset.key || !preset.model) throw Error('论坛 API 预设配置缺失');
         // ★ 最大输出、温度、附加参数均跟随所选预设。结束原因仅供本次解析失败时判断是否截断。
         const responseMeta = {};
         const config = {
-            ...App.buildChatRequestSettings({ id: '', linkedPresetName: settings.preset }),
+            ...this.apiSettings(settings),
             RESPONSE_META: responseMeta,
             ASYNC_BACKEND_ENABLED: false
         };
-        if (!config.API_URL || !config.API_KEY || !config.MODEL) throw Error('论坛 API 预设配置缺失');
         // ★ 超时要早于三分钟占用锁，防止网络悬挂期间另一个页面重新发起同一请求。
         if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
             config.REQUEST_SIGNAL = AbortSignal.timeout(150000);
@@ -183,12 +190,22 @@ const ForumModel = {
         });
         return ForumEngine.validateReplies(rows, speakers.map((s) => s.alias), existing, count);
     },
+    // ★ 概率为零时去掉指向玩家的分支，连带移除本批中引用这些楼层的回复。
+    withoutPlayerReplies(replies, post, existing) {
+        const blocked = new Set(existing.filter((row) => row.author === 'player').map((row) => row.id));
+        if (post.author === 'player') blocked.add(null);
+        return replies.filter((row) => {
+            if (!blocked.has(row.parent)) return true;
+            blocked.add(row.alias);
+            return false;
+        });
+    },
     async expand(settings, bar, post) {
         const author = bar.members.find((m) => m.id === post.author);
-        if (!ForumEngine.authorized(bar, settings, author)) throw Error('原作者已撤销论坛授权，种子暂不可展开');
+        if (!ForumEngine.authorized(bar, author)) throw Error('原作者已撤销论坛授权，种子暂不可展开');
         // ★ 老帖可能预留了 0–7 条历史记录，不能按今天的抽样数改写原楼层。
         const count = post.historyCount;
-        const members = ForumEngine.candidates(bar, post, settings, [], count);
+        const members = ForumEngine.candidates(bar, post, [], count);
         if (members.length !== count) throw Error('当前可参与成员不足，暂时无法还原历史回复');
         const speakers = this.speakers(members, bar, post);
         const raw = await this.request(
@@ -210,7 +227,7 @@ const ForumModel = {
     },
     async refresh(settings, bar, posts) {
         // ★ 主动刷新保证产生一篇新主题，楼主和回复人都由程序定，避免模型总让同一个人开帖。
-        const [author, ...members] = ForumEngine.candidates(bar, null, settings, [], ForumRules.replyCount() + 1);
+        const [author, ...members] = ForumEngine.candidates(bar, null, [], ForumRules.replyCount() + 1);
         if (!author) throw Error('当前没有可发帖的成员');
         const speakers = this.speakers(members, bar, null);
         const titles = posts.map((p) => p.title);
@@ -233,7 +250,7 @@ const ForumModel = {
         return { speakers, events: [{ type: 'new', author: 'op', title, body: ForumEngine.text(raw.body), replies }] };
     },
     async events(settings, bar, posts, rowsByPost) {
-        const members = ForumEngine.candidates(bar, null, settings);
+        const members = ForumEngine.candidates(bar, null);
         const speakers = this.speakers(members, bar, null);
         if (!speakers.length) return { events: [], speakers };
         const raw = await this.request(
@@ -286,9 +303,12 @@ const ForumModel = {
                 if (!/^p\d+$/.test(e.post) || !target?.expanded) throw Error('动态目标帖子无效');
                 if (usedPosts.has(target.id)) throw Error('同批重复的帖子更新事件');
                 usedPosts.add(target.id);
+                const existing = rowsByPost.get(target.id) || [];
+                const replies = this.plannedReplies(e.replies, speakers, existing);
                 Object.assign(event, {
                     postId: target.id,
-                    replies: this.plannedReplies(e.replies, speakers, rowsByPost.get(target.id) || [])
+                    replies: ForumRules.replyProbability(settings.replyProbability) === 0
+                        ? this.withoutPlayerReplies(replies, target, existing) : replies
                 });
             } else if (e.type === 'status') {
                 if (!aliases.includes(e.author) || !['away', 'return'].includes(e.state))
@@ -314,13 +334,14 @@ const ForumModel = {
         });
         return { events, speakers };
     },
-    async simulate(settings, bar, post, rows) {
-        const members = ForumEngine.candidates(bar, post, settings, rows),
+    async simulate(settings, bar, post, rows, target) {
+        const members = ForumEngine.candidates(bar, post, rows),
             speakers = this.speakers(members, bar, post, rows);
         if (!members.length) return { replies: [], speakers, members };
         // ★ 保留主楼和对应引用。长帖只带近期片段及更早的公开摘要，限制单次输入大小。
         const recent = rows.slice(-25);
         const references = new Set(recent.map((r) => r.parent).filter(Boolean));
+        if (target?.parent) references.add(target.parent);
         const recentIds = new Set(recent.map((r) => r.id));
         const quotes = rows.filter((r) => references.has(r.id) && !recentIds.has(r.id)).slice(-8);
         const payload = [...quotes, ...recent].map((r) => ({
@@ -329,9 +350,15 @@ const ForumModel = {
             text: r.text.slice(0, 600),
             parent: r.parent
         }));
+        const avoidPlayer = ForumRules.replyProbability(settings.replyProbability) === 0;
+        const targetInstruction = target
+            ? `第一条必须直接回玩家本次发言，parent 必须是 ${JSON.stringify(target.parent)}。`
+            : avoidPlayer ? '本次只续写吧友之间的对话，不回复玩家。' : '';
+        const template = this.replyTemplate(speakers);
+        if (target) template[0].parent = target.parent;
         const raw = await this.request(
             settings,
-            `为当前帖子续写，恰好写 ${speakers.length} 条回复。` + this.replyInstruction,
+            `为当前帖子续写，恰好写 ${speakers.length} 条回复。` + this.replyInstruction + targetInstruction,
             {
                 ...this.publicBar(bar),
                 post: {
@@ -344,8 +371,10 @@ const ForumModel = {
                 replies: payload,
                 speakers: speakers.map(({ id, ...s }) => s)
             },
-            JSON.stringify({ replies: this.replyTemplate(speakers) })
+            JSON.stringify({ replies: template })
         );
-        return { replies: this.plannedReplies(raw?.replies, speakers, rows), speakers, members };
+        const planned = this.plannedReplies(raw?.replies, speakers, rows);
+        if (target && planned[0].parent !== target.parent) throw Error('吧友回复没有指向你本次的发言');
+        return { replies: avoidPlayer ? this.withoutPlayerReplies(planned, post, rows) : planned, speakers, members };
     }
 };

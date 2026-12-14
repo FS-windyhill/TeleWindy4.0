@@ -12,6 +12,7 @@ const Forum = {
     page: 0,
     serial: 0,
     busy: false,
+    loadingPosts: new Set(),
     avatar(m) {
         return (
             (m.id === 'player' ? this.settings?.customAvatar : null) ||
@@ -39,11 +40,14 @@ const Forum = {
                 avatar: Math.floor(Math.random() * 20),
                 cover: Math.floor(Math.random() * 8) + 1,
                 preset: '',
+                replyProbability: 100,
                 friendMode: 'request'
             };
             store.put(initial, key);
             return initial;
         });
+        if (Array.isArray(this.settings.enabledContacts))
+            this.settings = await ForumStorage.migrateContactPermissions();
         this.$('explore-forum-btn').onclick = () => this.open();
         this.$('explore-forum-btn').onkeydown = (e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -53,21 +57,10 @@ const Forum = {
         };
         this.$('storage-forum-btn').onclick = () => this.open('manage');
         this.$('forum-back').onclick = () => this.back();
-        this.$('forum-settings').onclick = () => this.configure();
+        this.$('forum-settings').onclick = () =>
+            (this.mode === 'post' ? this.configurePost() : this.configure()).catch((e) => this.report(e));
         this.$('forum-add').onclick = () => this.joinDialog().catch((e) => this.report(e));
-        this.$('forum-body').addEventListener('click', (e) => {
-            const copy = e.target.closest('.forum-markdown .code-copy-btn');
-            if (copy) {
-                copyMarkdownCode(copy);
-                return;
-            }
-            const el = e.target.closest('[data-forum]');
-            if (el?.dataset.forum === 'profile-post') {
-                this.read(el.dataset.id, el.dataset.row, Number(el.dataset.sequence), el.dataset.bar).catch((err) => this.report(err));
-                return;
-            }
-            if (el) this.action(el.dataset.forum, el.dataset.id).catch((e) => this.report(e));
-        });
+        this.$('forum-body').addEventListener('click', (e) => this.handleBodyClick(e));
         this.$('forum-import').onchange = (e) =>
             this.importFile(e.target.files[0])
                 .catch((e) => this.report(e))
@@ -78,12 +71,53 @@ const Forum = {
             this.uploadAvatar(e.target.files[0]).catch((e) => this.report(e));
         // ★ 页面恢复只检查当前吧，不设后台轮询；失败不推进成功结算时间。
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden && this.mode === 'bar' && this.isVisible())
+            if (document.hidden) return;
+            if (this.$('view-explore')?.style.display === 'flex') void this.refreshReplyBadge();
+            if (this.mode === 'bar' && this.isVisible() && !this.$('forum-dialog').open)
                 this.catchup().catch((e) => this.report(e));
         });
+        void this.refreshReplyBadge();
     },
-    report(e) {
-        this.$('forum-notice').textContent = e.message || String(e);
+    handleBodyClick(event) {
+        const target = event.target;
+        const copy = target.closest('.forum-markdown .code-copy-btn');
+        if (copy) {
+            copyMarkdownCode(copy);
+            return;
+        }
+        let el = target.closest('[data-forum]');
+        if (!el) {
+            const card = target.closest('.forum-link-card');
+            // ★ 卡片空白区沿用标题按钮的入口。原有按钮、正文链接和文本选择优先。
+            if (!card || target.closest('a, button, input, textarea, select, label, summary, [contenteditable="true"]')) return;
+            const selection = document.getSelection?.();
+            if (selection?.type === 'Range' && selection.containsNode(card, true)) return;
+            el = card.querySelector('[data-forum="bar"], [data-forum="post"], [data-forum="profile-post"]');
+        }
+        if (el?.dataset.forum === 'profile-post') {
+            this.read(el.dataset.id, el.dataset.row, Number(el.dataset.sequence), el.dataset.bar).catch((e) => this.report(e));
+        } else if (el) this.action(el.dataset.forum, el.dataset.id).catch((e) => this.report(e));
+    },
+    async refreshReplyBadge() {
+        const badge = this.$('explore-forum-unread-dot'), entry = this.$('explore-forum-btn');
+        if (!badge || !entry) return;
+        const serial = this.replyBadgeSerial = (this.replyBadgeSerial || 0) + 1;
+        try {
+            // ★ 探索页与「回复我的」共用回帖索引，多个入口同时刷新时只采用最新一次读取。
+            const unread = await ForumStorage.unreadReplies(await ForumStorage.list());
+            if (serial !== this.replyBadgeSerial) return;
+            badge.textContent = unread ? String(unread) : '';
+            badge.classList.toggle('hidden', !unread);
+            entry.setAttribute('aria-label', unread ? `兴趣论坛，${unread} 条未读回复` : '兴趣论坛');
+        } catch (e) {
+            console.warn('[兴趣论坛] 未读回复读取失败:', e);
+        }
+    },
+    report(e, dialog) {
+        const message = e?.message || String(e || '操作失败，请重试');
+        if (!dialog?.open) this.$('forum-notice').textContent = message;
+        if (typeof Toast !== 'undefined')
+            Toast.show(message, { icon: 'triangle-exclamation-point', duration: 2800, dialog });
     },
     isVisible() {
         return this.$('view-forum').style.display !== 'none';
@@ -152,6 +186,7 @@ const Forum = {
     async action(action, id) {
         if (action === 'bar') return this.enter(id);
         if (action === 'post') return this.read(id);
+        if (action === 'load-post') return this.loadPost();
         if (action === 'me') {
             const route = this.route;
             const unread = await ForumStorage.unreadReplies(await ForumStorage.list());
@@ -235,37 +270,57 @@ const Forum = {
         await this.render();
         await this.catchup();
     },
-    async inputForm(title, fields, submit = '确定') {
+    async inputForm(title, fields, submit = '确定', save) {
         // ★ 应用内表单支持多行与草稿；保存失败时保留输入，不让键盘确认意外丢稿。
         const dialog = this.$('forum-dialog');
-        dialog.innerHTML = `<form><h2>${this.esc(title)}</h2>${fields
+        dialog.innerHTML = `<form ${save ? 'novalidate' : ''}><h2>${this.esc(title)}</h2>${fields
             .map(
                 (f) =>
                     `<label>${this.esc(f.label)}${
                         f.multiline
-                            ? `<textarea name="${f.name}" rows="7" maxlength="${f.max || 12000}">${this.esc(
+                            ? `<textarea name="${f.name}" rows="7" maxlength="${f.max || 12000}" ${f.required ? 'required' : ''}>${this.esc(
                                   f.value || ''
                               )}</textarea>`
-                            : `<input name="${f.name}" maxlength="${f.max || 200}" value="${this.esc(f.value || '')}">`
+                            : `<input name="${f.name}" maxlength="${f.max || 200}" value="${this.esc(f.value || '')}" ${f.required ? 'required' : ''}>`
                     }</label>`
             )
             .join(
                 ''
-            )}<div class="forum-toolbar"><button type="button" data-cancel>取消</button><button type="submit">${this.esc(
+            )}<p class="forum-form-error" role="alert" hidden></p><div class="forum-toolbar"><button type="button" data-cancel>取消</button><button type="submit">${this.esc(
             submit
         )}</button></div></form>`;
         return new Promise((resolve) => {
-            let submitted = false;
+            const form = dialog.querySelector('form');
+            const cancel = form.querySelector('[data-cancel]');
+            const submitButton = form.querySelector('[type=submit]');
+            const error = form.querySelector('[role=alert]');
+            let submitted = false, saving = false;
             dialog.onclose = () => {
+                dialog.oncancel = null;
                 if (!submitted) resolve(null);
             };
-            dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
-            dialog.querySelector('form').onsubmit = (e) => {
+            dialog.oncancel = (e) => { if (saving) e.preventDefault(); };
+            cancel.onclick = () => dialog.close();
+            form.onsubmit = async (e) => {
                 e.preventDefault();
-                submitted = true;
-                const values = Object.fromEntries(new FormData(e.target));
-                dialog.close();
-                resolve(values);
+                if (saving) return;
+                saving = true;
+                cancel.disabled = submitButton.disabled = true;
+                error.hidden = true;
+                try {
+                    const values = Object.fromEntries(new FormData(form));
+                    const result = save ? await save(values) : values;
+                    submitted = true;
+                    dialog.close();
+                    resolve(result);
+                } catch (e) {
+                    error.textContent = e.message || String(e);
+                    error.hidden = false;
+                    this.report(e, dialog);
+                } finally {
+                    saving = false;
+                    cancel.disabled = submitButton.disabled = false;
+                }
             };
             dialog.showModal();
             dialog.querySelector('input,textarea')?.focus();
@@ -273,10 +328,6 @@ const Forum = {
     },
     async joinDialog() {
         if (this.busy) return;
-        if (!this.settings.preset) {
-            this.report(Error('请先选择论坛专用 API 预设，保存后再加入。'));
-            return this.configure();
-        }
         const draft = await this.inputForm(
             '加入论坛 · 首次创建需要一次生成',
             [
@@ -290,7 +341,11 @@ const Forum = {
         const name = draft.name;
         const normalized = ForumEngine.normalizeName(name),
             existing = (await ForumStorage.list()).find((b) => b.name === normalized);
-        if (existing) return this.enter(existing.id); // 已加入的吧不再次调用模型
+        if (existing) {
+            this.joinDraft = null;
+            if (typeof Toast !== 'undefined') Toast.show('「' + normalized + '」已在列表中');
+            return;
+        }
         const description = draft.description;
         await this.run(async () => {
             // ★ 命名锁跨标签合并首次创建；重复加入不会重抽人物。
@@ -340,7 +395,11 @@ const Forum = {
                     s.delete(lockKey);
                 });
                 this.joinDraft = null;
-                if (this.route === this.requestRoute) await this.enter(id);
+                // ★ 已在首页就重读列表；其他页面保持原位置，下次回首页会读到新吧。
+                if (this.mode === 'home' && this.isVisible()) {
+                    await this.render();
+                    if (this.mode === 'home' && typeof Toast !== 'undefined') Toast.show('已加入「' + normalized + '」');
+                }
             } finally {
                 await ForumStorage.atomic([lockKey], (v, s) => {
                     if (v[lockKey]?.owner === owner) s.delete(lockKey);
@@ -354,10 +413,8 @@ const Forum = {
         const route = this.route;
         this.requestRoute = route;
         this.$('forum-notice').textContent = '正在处理…';
-        this.lastRunSucceeded = false;
         try {
             await fn();
-            this.lastRunSucceeded = true;
             if (this.$('forum-notice').textContent === '正在处理…') this.$('forum-notice').textContent = '';
         } catch (e) {
             if (route === this.route) this.report(e);
@@ -369,6 +426,7 @@ const Forum = {
     async commit(bar, change, keys) {
         const route = this.requestRoute;
         const saved = await ForumStorage.update(bar, change, keys);
+        if (saved.noticeSequence > (bar.noticeSequence || 0)) void this.refreshReplyBadge();
         if (route !== this.route) throw Error('页面已切换');
         return saved;
     },
@@ -385,38 +443,56 @@ const Forum = {
         this.mode = 'post';
         this.page = Number.isSafeInteger(sequence) && sequence >= 0 ? Math.floor(sequence / 50) : 0;
         await this.render();
-        if (opened !== this.route) return;
-        if (!this.post.expanded)
-            await this.run(async () => {
-                const bar = this.bar,
-                    post = structuredClone(this.post),
-                    lease = await ForumStorage.lease(bar, 'expand:' + id);
-                try {
-                    const data = await ForumModel.expand(this.settings, bar, post);
-                    this.bar = await this.commit(
-                        bar,
-                        (b, s, v) => {
-                            if (v[lease.key]?.owner !== lease.owner) throw Error('操作已过期');
-                            this.checkSpeakers(b, data.speakers, v);
-                            post.body = data.body;
-                            post.expanded = true;
-                            this.writeReplies(b, post, data.replies, data.speakers, s, [], true);
-                            s.put(post, ForumStorage.key(b.id, 'post:' + id));
-                        },
-                        [lease.key]
-                    );
-                    this.post = post;
-                    await this.render();
-                } finally {
-                    await ForumStorage.release(lease);
-                }
-            });
         if (focusId && opened === this.route) {
             this.$('forum-row-' + focusId)?.scrollIntoView({ block: 'center' });
         }
     },
+    async loadPost() {
+        const original = this.bar, initial = this.post, route = this.route;
+        if (!original || !initial || initial.expanded) return;
+        const id = initial.id, key = this.postLoadKey(original, id);
+        if (this.loadingPosts.has(key)) return;
+        if (this.loadingPosts.size >= ForumStorage.expansionLimit) {
+            this.report(Error(ForumStorage.expansionLimitHint));
+            return;
+        }
+        this.loadingPosts.add(key);
+        const currentBar = () => this.bar?.id === original.id && this.bar.instance === original.instance && this.isVisible();
+        const reading = () => this.mode === 'post' && this.post?.id === id;
+        let lease, saved;
+        try {
+            const { bar, post, lease: lock } = await ForumStorage.beginPostExpansion(original, id);
+            lease = lock;
+            if (!lease) saved = post;
+            else {
+                if (currentBar() && (reading() || this.mode === 'bar'))
+                    void this.render().catch((e) => this.report(e));
+                const data = await ForumModel.expand(this.settings, bar, post);
+                saved = await ForumStorage.finishPostExpansion(bar, id, lease, (latest, seed, store, values) => {
+                    if (data.speakers.some(({ id: speaker }) => latest.links[speaker]?.contactId !== bar.links[speaker]?.contactId))
+                        throw Error('发言者身份关联已变化，请重新加载');
+                    this.checkSpeakers(latest, data.speakers, values);
+                    seed.body = data.body;
+                    seed.expanded = true;
+                    this.writeReplies(latest, seed, data.replies, data.speakers, store, [], true);
+                });
+            }
+        } catch (e) {
+            if (currentBar() && (route === this.route || reading())) this.report(e);
+        } finally {
+            if (lease) await ForumStorage.release(lease).catch((e) => console.warn('[兴趣论坛] 帖子加载锁释放失败:', e));
+            this.loadingPosts.delete(key);
+            if (currentBar() && (reading() || this.mode === 'bar')) {
+                // ★ 后到的结果只刷新所属卡片或当前打开的原帖，保留用户已经切换到的页面。
+                if (saved && reading()) this.post = saved;
+                await this.render();
+            }
+        }
+    },
+    postLoadKey(bar, postId) {
+        return `${bar.id}:${bar.instance}:${postId}`;
+    },
     checkSpeakers(bar, speakers, values = {}) {
-        const allowed = values['TW_FORUM_V1:settings']?.enabledContacts || this.settings.enabledContacts || [];
         const contacts = values[CONFIG.STORAGE_KEY] || STATE.contacts;
         for (const sp of speakers) {
             const m = bar.members.find((m) => m.id === sp.id);
@@ -424,7 +500,6 @@ const Forum = {
                 !m ||
                 (bar.links[m.id] &&
                     (!bar.links[m.id].enabled ||
-                        !allowed.includes(bar.links[m.id].contactId) ||
                         !contacts.some((c) => c.id === bar.links[m.id].contactId)))
             )
                 throw Error('参与权限已变化，请刷新');
@@ -477,10 +552,13 @@ const Forum = {
             ].slice(-6);
         }
         post.replyCount = base + rows.length;
+        if (rows.some((row) => row.author !== 'player')) post.generatedReplies = true;
+        else if (!base) post.generatedReplies = false;
         if (rows.length)
             post.lastAt = historical
                 ? post.createdAt + rows.length * 3600000
                 : Math.max(Date.now(), post.lastAt || 0) + rows.length - 1;
+        return committedRows.at(-1);
     },
     addReplyNotice(bar, post, row, existing, store) {
         if (row.author === 'player') return;
@@ -502,7 +580,7 @@ const Forum = {
     addBatch(bar, post, row, existing, store) {
         // ★ 只记录本人发言与直接互动；批次存引用和短原文，不复制整帖或私聊。
         Object.entries(bar.links).forEach(([mid, link]) => {
-            if (!link.enabled || !(this.settings.enabledContacts || []).includes(link.contactId)) return;
+            if (!link.enabled) return;
             const target = existing.find((r) => r.id === row.parent);
             if (row.author !== mid && target?.author !== mid && !(post.author === mid && !row.parent)) return;
             store.put(
@@ -510,6 +588,7 @@ const Forum = {
                     id: mid + ':' + row.id,
                     barId: bar.id,
                     memberId: mid,
+                    postId: post.id,
                     contactId: link.contactId,
                     text: `${bar.name} · ${post.title}\n${
                         bar.members.find((m) => m.id === row.author)?.name
@@ -523,40 +602,42 @@ const Forum = {
         });
     },
     async compose(parent = null) {
-        if (!this.bar || this.busy) return;
-        if (this.post && !this.post.expanded) {
-            this.report(Error('请先成功展开帖子'));
+        if (!this.bar) return;
+        if (this.busy) {
+            this.report(Error('论坛正在更新，请稍后发布'));
             return;
         }
-        const key = this.bar.id + ':' + (this.post ? this.post.id + ':' + (parent || 'main') : 'new');
-        this.drafts ||= {};
+        const origin = this.bar, postId = this.mode === 'post' ? this.post?.id : null, route = this.route;
         const fields = [
-            ...(this.post ? [] : [{ name: 'title', label: '标题', max: 150, value: this.drafts[key]?.title }]),
-            { name: 'text', label: parent ? '回复该楼层' : '正文', multiline: true, value: this.drafts[key]?.text }
+            ...(postId ? [] : [{ name: 'title', label: '标题', max: 150, required: true }]),
+            { name: 'text', label: parent ? '回复该楼层' : '正文', multiline: true, required: true }
         ];
-        const draft = await this.inputForm(this.post ? '回复帖子' : '发新帖', fields, '保存并发布');
-        if (!draft?.text.trim()) return;
-        this.drafts[key] = draft;
-        const title = draft.title,
-            text = draft.text;
-        await this.run(async () => {
-            const bar = this.bar;
-            let post = this.post ? structuredClone(this.post) : null;
+        const saved = await this.inputForm(postId ? '回复帖子' : '发新帖', fields, '保存并发布', async (draft) => {
+            const title = postId ? '' : draft.title.trim();
+            const text = draft.text.trim();
+            if (!postId && !title) throw Error('请填写帖子标题');
+            if (!text) throw Error('请填写正文');
+            // ★ 弹窗可能打开很久。每次提交从存档读最新版本，写入失败时保留表单，可直接重试。
+            const bar = await ForumStorage.get(origin.id);
+            if (bar?.instance !== origin.instance) throw Error('这个吧的存档已经移除');
+            let post = postId ? await ForumStorage.get(bar.id, 'post:' + postId) : null;
+            if (postId && !post?.expanded) throw Error('帖子已删除或尚未加载正文');
             const rows = post ? await ForumStorage.recent(bar.id, post, parent) : [];
-            this.bar = await this.commit(bar, (b, s) => {
+            let target = null;
+            const updated = await ForumStorage.update(bar, (b, s) => {
                 const player = b.members.find((m) => m.id === 'player');
+                if (!player) throw Error('这个吧缺少你的论坛身份');
                 ForumEngine.participate(player, Date.now());
                 if (post) {
                     if (parent && !rows.some((r) => r.id === parent)) throw Error('目标楼层不存在');
-                    this.writeReplies(
+                    target = this.writeReplies(
                         b,
                         post,
                         [{ author: 'player', text, parent, alias: 'r0' }],
                         [{ alias: 'player', id: 'player', name: player.name }],
                         s,
                         rows
-                    );
-                    s.put(post, ForumStorage.key(b.id, 'post:' + post.id));
+                    ).id;
                 } else {
                     post = {
                         id: ForumEngine.id(),
@@ -567,33 +648,42 @@ const Forum = {
                         createdAt: Date.now(),
                         lastAt: Date.now(),
                         replyCount: 0,
-                        historyCount: 0
+                        historyCount: 0,
+                        generatedReplies: false
                     };
-                    s.put(post, ForumStorage.key(b.id, 'post:' + post.id));
                 }
+                s.put(post, ForumStorage.key(b.id, 'post:' + post.id));
             });
-            if (this.mode === 'bar') this.remember();
-            if (post) this.post = post;
-            this.mode = 'post';
-            this.page = Math.max(0, Math.floor((post.replyCount - 1) / 50));
-            await this.render();
+            return { bar: updated, post, target };
         });
-        // ★ 玩家原文先独立提交，后续模型失败也不会丢稿或重发原文。
-        if (this.lastRunSucceeded && this.post) {
-            delete this.drafts[key];
-            await this.simulate();
+        if (!saved || route !== this.route) return;
+        this.bar = saved.bar;
+        if (postId) {
+            this.post = saved.post;
+            this.page = Math.max(0, Math.floor((saved.post.replyCount - 1) / 50));
+        } else {
+            // ★ 发完主题留在吧内列表，重置筛选和分页，让刚发布的帖子可见。
+            this.page = 0;
+            const search = App.inlineSearchStates?.forum;
+            if (search) search.ownerId = null;
         }
+        if (typeof Toast !== 'undefined') Toast.show(postId ? '回复已发布' : '帖子已发布');
+        await this.render();
+        if (!postId && route === this.route) this.$('forum-body').scrollTop = 0;
+        // ★ 原文先提交。每次发言只抽一次，命中时把回复定位到本次的主楼或新楼层。
+        if (Math.random() * 100 < ForumRules.replyProbability(this.settings.replyProbability))
+            await this.simulate({ parent: saved.target }, saved.bar, saved.post);
     },
-    async simulate() {
-        if (!this.post?.expanded || this.busy) return;
+    async simulate(target, bar = this.bar, sourcePost = this.post) {
+        if (!bar || !sourcePost?.expanded || this.busy) return;
+        const route = this.route;
         await this.run(async () => {
-            const bar = this.bar,
-                post = structuredClone(this.post);
+            const post = structuredClone(sourcePost);
             const lease = await ForumStorage.lease(bar, 'reply:' + post.id);
             try {
-                const rows = await ForumStorage.recent(bar.id, post),
-                    data = await ForumModel.simulate(this.settings, bar, post, rows);
-                this.bar = await this.commit(
+                const rows = await ForumStorage.recent(bar.id, post, target?.parent),
+                    data = await ForumModel.simulate(this.settings, bar, post, rows, target);
+                const updated = await ForumStorage.update(
                     bar,
                     (b, s, v) => {
                         if (v[lease.key]?.owner !== lease.owner) throw Error('操作已过期');
@@ -603,12 +693,19 @@ const Forum = {
                     },
                     [lease.key]
                 );
-                this.post = post;
-                // ★ 续楼跨过分页边界时，直接显示新回复所在页。搜索时保留命中页。
-                if (data.replies.length && !this.$('forum-search-input').value)
-                    this.page = Math.floor((post.replyCount - 1) / 50);
-                await this.render();
-                if (!data.replies.length) this.$('forum-notice').textContent = '暂时没有新回复';
+                if (updated.noticeSequence > (bar.noticeSequence || 0)) void this.refreshReplyBadge();
+                // ★ 续楼按已发布的帖子提交。列表只更新卡片，路过的其他页面不改当前内容。
+                if (this.bar?.id !== bar.id || this.bar.instance !== bar.instance || this.bar.version > updated.version) return;
+                this.bar = updated;
+                const reading = this.mode === 'post' && this.post?.id === post.id;
+                if (reading) {
+                    this.post = post;
+                    if (route === this.route && data.replies.length && !this.$('forum-search-input').value)
+                        this.page = Math.floor((post.replyCount - 1) / 50);
+                }
+                if (reading || this.mode === 'bar') await this.render();
+                if (reading && route === this.route && !data.replies.length)
+                    this.$('forum-notice').textContent = '暂时没有新回复';
             } finally {
                 await ForumStorage.release(lease);
             }
@@ -793,6 +890,7 @@ const Forum = {
             { home: '兴趣论坛', manage: '管理兴趣论坛', profile: '吧友主页', 'my-profile': '我的主页' }[mode] || bar?.name || '兴趣论坛';
         this.$('forum-add').hidden = mode !== 'home';
         this.$('forum-settings').hidden = mode === 'manage';
+        this.$('forum-settings').setAttribute('aria-label', mode === 'post' ? '帖子设置' : bar ? '论坛设置' : '论坛总设置');
         const canSearch = mode === 'bar' || mode === 'post' || mode === 'profile';
         this.$('forum-search').hidden = !canSearch;
         const owner = [mode, bar?.id, profile, mode === 'post' ? this.post?.id : ''].join(':');
@@ -849,7 +947,7 @@ const Forum = {
                         <span class="forum-activity-excerpt">${this.esc(notice.excerpt)}</span>
                     </button>`;
                 } else {
-                    html += `<article class="forum-card">${jump(post, reply, bar.id)}
+                    html += `<article class="forum-card forum-link-card">${jump(post, reply, bar.id)}
                         <small>${this.esc(bar.name)} · ${this.date(createdAt)}</small>
                         ${body(reply?.text || post.body || '未展开的主题')}</article>`;
                 }
@@ -904,7 +1002,7 @@ const Forum = {
                     )}</p></details>
                         <div class="forum-card-actions">${button('导出', 'export', b.id)}${button('删除本地存档', 'delete', b.id)}</div></article>`;
                 } else {
-                    html += `<article class="forum-card"><div>${button(h(b.name), 'bar', b.id)}${
+                    html += `<article class="forum-card forum-link-card"><div>${button(h(b.name), 'bar', b.id)}${
                         b !== bars[0] && !keyword ? button('↑', 'up', b.id) : ''
                     }</div>${b.paused ? '已暂停' : ''}<p>${h(b.description)}</p></article>`;
                 }
@@ -956,12 +1054,20 @@ const Forum = {
                     if (!found && !first) continue;
                     hits++;
                     if (hits > (this.page + 1) * 30) continue;
-                    html += `<article class="forum-card">${
+                    const generated = await ForumStorage.hasGeneratedReplies(bar.id, p, current);
+                    if (!current()) return;
+                    const loading = this.loadingPosts.has(this.postLoadKey(bar, p.id));
+                    html += `<article class="forum-card forum-thread-card forum-link-card">${generated
+                        ? `<span class="forum-generated-badge" role="img" aria-label="已有吧友回复" title="已有吧友回复">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                        </span>` : ''}${
                         first ? jump(p, first) : button(h(p.title), 'post', p.id)
-                    }<p>${identity(p.author)} · ${this.date(p.createdAt)}</p>
+                    }<div class="forum-floor-meta forum-thread-meta">
+                        ${identity(p.author)}<small class="forum-floor-time">· ${this.date(p.createdAt)}</small>
+                    </div>
                         ${first ? '<blockquote>' + h(first.text.slice(0, 160)) + '</blockquote>' : ''}
                         <small>${p.replyCount} 回复 · ${this.date(p.lastAt)}${
-                        p.expanded ? '' : ' · 未展开'
+                        p.expanded ? '' : loading ? ' · 加载中…' : ' · 未展开'
                     }</small></article>`;
                 }
                 if (hits > (this.page + 1) * 30) html += button('更多帖子', 'more');
@@ -974,9 +1080,13 @@ const Forum = {
                     <header class="forum-floor-heading"><h2>${h(p.title)}</h2>${floorNumber(1)}</header>
                     <div class="forum-floor-meta">${identity(p.author)}<small class="forum-floor-time">${this.date(p.createdAt)}</small></div>
                     ${body(
-                    p.body || '历史帖子尚未展开，点击下方重试。'
+                    p.body || (p.expanded ? '' : '帖子正文尚未加载。')
                 )}</article>`;
-                if (!p.expanded) html += button('重试展开', 'post', p.id);
+                if (!p.expanded) {
+                    html += this.loadingPosts.has(this.postLoadKey(bar, p.id))
+                        ? '<button type="button" data-forum="load-post" disabled aria-busy="true">加载中…</button>'
+                        : button('加载帖子内容', 'load-post', p.id);
+                }
                 else {
                     // ★ 阅读只取当前页，全文搜索逐批扫描。通过个人主页跳转时直接取目标页。
                     const start = this.page * 50,
@@ -1077,7 +1187,7 @@ const Forum = {
                     'replies'
                 )}</div>`;
                 for (const { p, r } of items)
-                    html += `<article class="forum-card">${jump(p, r)}${body(
+                    html += `<article class="forum-card forum-link-card">${jump(p, r)}${body(
                         r?.text || p.body || '未展开的主题'
                     )}</article>`;
                 if (hits > limit) html += button('更多发言', 'more');
@@ -1094,7 +1204,10 @@ const Forum = {
         );
         App.setInlineSearchStatus('forum', keyword, `${hits} 项匹配 · 仅搜索已保存的内容`);
         // ★ 只在摘要显示后确认本次读取的通知位置，晚到的回帖仍保留未读状态。
-        if (seenBars) await ForumStorage.markRepliesSeen(seenBars);
+        if (seenBars) {
+            await ForumStorage.markRepliesSeen(seenBars);
+            void this.refreshReplyBadge();
+        }
     },
     date(at) {
         const date = new Date(at);
@@ -1230,10 +1343,14 @@ const Forum = {
             // ★ 网名和人设同批生成；任一输入被修改、子页关闭或角色设定改变后都丢弃迟到结果。
             generate.addEventListener('click', async () => {
                 if (generating || !alive) return;
-                const preset = parentForm.querySelector('[name=preset]')?.value;
-                if (!preset) { hint.textContent = '请先返回论坛设置选择独立 API 预设。'; return; }
-                if (!String(contact.prompt || '').trim()) { hint.textContent = '该联系人尚未填写完整角色设定，请先填写。'; return; }
-                if (!confirm(`将完整角色设定发送给论坛预设「${preset}」生成统一昵称和人设，不含私聊记录。结果会替换当前草稿，继续吗？`)) return;
+                const preset = parentForm.querySelector('[name=preset]')?.value || '';
+                if (!String(contact.prompt || '').trim()) {
+                    hint.textContent = '该联系人尚未填写完整角色设定，请先填写。';
+                    this.report(Error(hint.textContent), dialog);
+                    return;
+                }
+                const apiLabel = preset ? `论坛预设「${preset}」` : '全局默认 API';
+                if (!confirm(`将完整角色设定发送给${apiLabel}生成统一昵称和人设，不含私聊记录。结果会替换当前草稿，继续吗？`)) return;
                 const started = revision, original = summary.value, originalName = nickname.value, prompt = contact.prompt;
                 generating = true;
                 generate.disabled = true;
@@ -1250,7 +1367,10 @@ const Forum = {
                     updateCount();
                     hint.textContent = '已生成。请检查内容，回到论坛设置后点「确定」保存并同步各吧。';
                 } catch (error) {
-                    if (alive) hint.textContent = error.message || '生成失败，请重试。';
+                    if (alive) {
+                        hint.textContent = error.message || '生成失败，请重试。';
+                        this.report(error, dialog);
+                    }
                 } finally {
                     generating = false;
                     if (alive) generate.disabled = false;
@@ -1312,6 +1432,7 @@ const Forum = {
                 hint.hidden = false;
                 hint.textContent = error;
                 hint.scrollIntoView({ block: 'nearest' });
+                this.report(Error(error), dialog);
                 return;
             }
             onSave(nextDraft);
@@ -1329,7 +1450,8 @@ const Forum = {
             settings = this.settings;
         this.pendingAvatar = '';
         const presets = STATE.settings.API_PRESETS || [];
-        const avatars = Array.from(
+        const replyProbability = ForumRules.replyProbability(settings.replyProbability);
+        const avatars = bar ? '' : Array.from(
             { length: 20 },
             (_, i) =>
                 `<label class="forum-avatar-option"><input type="radio" name="forum-avatar" value="${i}" ${
@@ -1342,7 +1464,7 @@ const Forum = {
             <form method="dialog" class="moments-settings-panel forum-settings-panel" aria-labelledby="forum-settings-title">
                 <h3 id="forum-settings-title" autofocus tabindex="-1">${bar ? '论坛设置' : '论坛总设置'}</h3>
                 <div class="m-modal-scroll-container">
-                    <div class="input-group">
+                    ${bar ? '' : `<div class="input-group">
                         <label for="forum-setting-name">论坛昵称</label>
                         <input id="forum-setting-name" name="name" maxlength="40" value="${this.esc(settings.name)}" required>
                     </div>
@@ -1350,24 +1472,20 @@ const Forum = {
                         <label for="forum-setting-signature">签名</label>
                         <input id="forum-setting-signature" name="signature" maxlength="200" value="${this.esc(settings.signature)}">
                     </div>
-                    <!-- ★ 个人资料集中排列，头像紧接昵称和签名。 -->
+                    <!-- ★ 昵称、签名和头像只从总设置修改，所有吧共用。 -->
                     <div class="input-group">
-                        <details class="forum-settings-avatar forum-settings-fold">
-                            <summary class="forum-settings-fold-header">
-                                <span class="forum-settings-fold-arrow" aria-hidden="true">▼</span>
-                                <span>选择论坛头像</span>
-                            </summary>
-                            <div class="forum-settings-fold-content">
-                                <div class="forum-avatar-grid" role="group" aria-label="内置论坛头像">${avatars}</div>
-                                <button id="forum-custom-avatar" type="button">上传自定义头像</button>
-                            </div>
-                        </details>
+                        <span id="forum-avatar-label" class="forum-settings-label">选择论坛头像</span>
+                        <div class="forum-settings-avatar">
+                            <div class="forum-avatar-grid" role="radiogroup" aria-labelledby="forum-avatar-label">${avatars}</div>
+                            <button id="forum-custom-avatar" type="button">上传自定义头像</button>
+                        </div>
                     </div>
-                    ${bar ? '' : `
                     <div class="input-group">
-                        <label for="forum-setting-preset">独立 API 预设</label>
+                        <label for="forum-setting-preset">API 预设</label>
                         <select id="forum-setting-preset" name="preset">
-                            <option value="">请选择</option>
+                            <option value="">-- 跟随全局默认设置 --</option>
+                            ${settings.preset && !presets.some((p) => p.name === settings.preset)
+                                ? `<option value="${this.esc(settings.preset)}" selected>已删除的预设 · ${this.esc(settings.preset)}</option>` : ''}
                             ${presets.map((p) => `
                                 <option value="${this.esc(p.name)}" ${p.name === settings.preset ? 'selected' : ''}>${this.esc(p.name)}</option>
                             `).join('')}
@@ -1379,19 +1497,21 @@ const Forum = {
                             <option value="request">真实申请</option>
                             <option value="free" ${settings.friendMode === 'free' ? 'selected' : ''}>自由添加</option>
                         </select>
-                    </div>`}
-                    <div class="input-group">
-                        <h4 id="forum-allowed-contacts-title" class="forum-settings-section-title">允许参与论坛的联系人</h4>
-                        <p id="forum-allowed-contacts-hint" class="moments-setting-hint">勾选后，还需在各吧设置公开账号。</p>
-                        <div class="checkbox-group forum-settings-contacts" role="group" aria-labelledby="forum-allowed-contacts-title" aria-describedby="forum-allowed-contacts-hint">
-                            ${STATE.contacts.length ? STATE.contacts.map((c) => `
-                                <label class="checkbox-item moments-character-choice">
-                                    <input type="checkbox" name="allowedContact" value="${this.esc(c.id)}" ${(settings.enabledContacts || []).includes(c.id) ? 'checked' : ''}>
-                                    <span class="char-name">${this.esc(c.name)}</span>
-                                </label>
-                            `).join('') : '<p class="no-data-hint">暂无联系人</p>'}
-                        </div>
                     </div>
+                    <div class="input-group">
+                        <div class="forum-probability-card">
+                            <div class="forum-probability-heading">
+                                <label for="forum-reply-probability">吧友回复我的概率</label>
+                                <span class="forum-probability-value">
+                                    <input id="forum-reply-probability" name="replyProbability" type="number" min="0" max="100" step="1" inputmode="numeric" value="${replyProbability}" required><em>%</em>
+                                </span>
+                            </div>
+                            <div class="forum-probability-control">
+                                <input id="forum-reply-probability-range" type="range" min="0" max="100" step="1" value="${replyProbability}" aria-label="吧友回复我的概率">
+                            </div>
+                            <p class="moments-setting-hint">发帖、回主楼或回楼中楼后，各抽取一次是否收到吧友回复。</p>
+                        </div>
+                    </div>`}
                     ${bar ? `
                         <div class="input-group">
                             <h4 class="forum-settings-section-title">${this.esc(bar.name)}</h4>
@@ -1431,15 +1551,18 @@ const Forum = {
         `;
         // ★ 联系人编辑只修改本次草稿，外层确定才参与同一笔事务；取消不会污染吧数据。
         const contactDrafts = this.configureContacts(dialog, bar);
-        dialog.querySelectorAll('[name=forum-avatar]').forEach(
-            (r) =>
-                (r.onchange = () => {
+        if (!bar) {
+            App.bindProbabilityPair(dialog.querySelector('#forum-reply-probability-range'), dialog.querySelector('#forum-reply-probability'));
+            const upload = dialog.querySelector('#forum-custom-avatar');
+            dialog.querySelectorAll('[name=forum-avatar]').forEach((radio) => {
+                radio.onchange = () => {
                     this.pendingAvatar = '';
-                    dialog.querySelector('#forum-custom-avatar').textContent = '上传自定义头像';
-                })
-        );
+                    upload.textContent = '上传自定义头像';
+                };
+            });
+            upload.onclick = () => this.$('forum-avatar-upload').click();
+        }
         dialog.querySelector('#forum-settings-cancel').onclick = () => dialog.close();
-        dialog.querySelector('#forum-custom-avatar').onclick = () => this.$('forum-avatar-upload').click();
         dialog
             .querySelector('#forum-toggle-pause')
             ?.addEventListener('click', () => this.action('pause').then(() => dialog.close()));
@@ -1449,6 +1572,7 @@ const Forum = {
             hint.hidden = false;
             hint.textContent = error.message;
             hint.scrollIntoView({ block: 'nearest' });
+            this.report(error, dialog);
         };
         let saving = false;
         let removing = false;
@@ -1476,35 +1600,32 @@ const Forum = {
             saving = true;
             try {
                 const data = new FormData(form);
-                const next = {
-                    ...settings,
-                    name: ForumEngine.text(data.get('name'), 40),
-                    signature: String(data.get('signature')),
-                    enabledContacts: data.getAll('allowedContact')
-                };
+                const changes = {};
                 if (!bar) {
-                    next.preset = String(data.get('preset'));
-                    next.friendMode = String(data.get('friendMode'));
+                    changes.name = ForumEngine.text(data.get('name'), 40);
+                    changes.signature = String(data.get('signature'));
+                    changes.preset = String(data.get('preset') || '');
+                    changes.friendMode = String(data.get('friendMode'));
+                    changes.replyProbability = ForumRules.replyProbability(data.get('replyProbability'));
                 }
-                const avatar = data.get('forum-avatar');
-                if (this.pendingAvatar) next.customAvatar = this.pendingAvatar;
-                else if (avatar !== null) {
-                    next.avatar = Number(avatar);
-                    delete next.customAvatar;
-                }
+                const avatar = bar ? null : data.get('forum-avatar');
+                const pendingAvatar = bar ? '' : this.pendingAvatar;
                 // ★ 联系人的统一公开资料与各吧快照同笔提交，保留原成员 ID、历史楼层和互认关系。
                 const bars = await ForumStorage.list();
                 const settingsKey = ForumStorage.prefix + 'settings';
                 const summaryChanges = new Map(Array.from(contactDrafts).filter(([, draft]) => draft.summaryChanged));
                 const profileIds = new Set(Array.from(contactDrafts).filter(([, d]) =>
                     d.summaryChanged || d.applyProfile || (!d.summaryOnly && d.enabled)).map(([id]) => id));
-                const active = await ForumStorage.atomic(
+                const { active, next } = await ForumStorage.atomic(
                     [settingsKey, ...bars.map((b) => ForumStorage.key(b.id)), ...(contactDrafts.size ? [CONFIG.STORAGE_KEY] : [])],
                     (values, store) => {
-                        // ★ 分吧表单不提交这两项，从事务快照保留最新的全局预设和加好友模式。
-                        if (bar && values[settingsKey]) {
-                            next.preset = values[settingsKey].preset;
-                            next.friendMode = values[settingsKey].friendMode;
+                        // ★ 分吧从事务快照沿用统一身份资料，避免旧弹窗覆盖另一页刚改的头像、昵称或签名。
+                        const next = { ...settings, ...values[settingsKey], ...changes };
+                        delete next.enabledContacts;
+                        if (pendingAvatar) next.customAvatar = pendingAvatar;
+                        else if (avatar !== null) {
+                            next.avatar = Number(avatar);
+                            delete next.customAvatar;
                         }
                         const contacts = values[CONFIG.STORAGE_KEY] || structuredClone(STATE.contacts);
                         if (summaryChanges.size) {
@@ -1589,7 +1710,7 @@ const Forum = {
                         }
                         if (bar && !current) throw Error('论坛存档已移除');
                         store.put(next, settingsKey);
-                        return current;
+                        return { active: current, next };
                     }
                 );
                 // ★ 事务成功后原位更新内存中的同一联系人对象，不替换列表或回写过期聊天快照。
@@ -1612,22 +1733,96 @@ const Forum = {
         };
         dialog.showModal();
     },
+    async configurePost() {
+        const dialog = this.$('forum-dialog'), bar = this.bar, post = this.post, route = this.route;
+        if (!bar || !post || dialog.open) return;
+        // ★ 与夕拾导入导出共用标题和底板样式。原生弹窗保留焦点返回和 Esc 关闭。
+        dialog.innerHTML = `
+            <section class="forum-post-settings-panel">
+                <header class="forum-post-settings-header">
+                    <h3 id="forum-post-settings-title">帖子设置</h3>
+                    <button type="button" class="forum-post-settings-close" title="关闭" aria-label="关闭帖子设置" autofocus>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                </header>
+                <div class="forum-post-settings-body">
+                    <div class="modal-danger-zone forum-danger-zone forum-post-actions" role="group" aria-label="帖子清理">
+                        <button type="button" class="danger-btn outline" data-clear ${!post.expanded || !post.replyCount ? 'disabled' : ''}>清除所有回复</button>
+                        <button type="button" class="danger-btn" data-delete>删除该帖子</button>
+                    </div>
+                    <p class="moments-setting-hint forum-settings-error" role="alert" hidden></p>
+                </div>
+            </section>`;
+        const panel = dialog.querySelector('.forum-post-settings-panel');
+        const clear = panel.querySelector('[data-clear]'), remove = panel.querySelector('[data-delete]');
+        const close = panel.querySelector('.forum-post-settings-close');
+        const hint = panel.querySelector('[role=alert]');
+        const change = async (deletePost) => {
+            const message = deletePost ? '确定删除该帖子及所有回复？' : '确定清除本帖的所有回复？';
+            if (!confirm(message)) return;
+            clear.disabled = remove.disabled = close.disabled = true;
+            hint.hidden = true;
+            try {
+                const saved = await ForumStorage.removePostContent(bar, post, deletePost);
+                void this.refreshReplyBadge();
+                if (dialog.open && panel.isConnected) dialog.close();
+                if (route !== this.route) return;
+                if (deletePost) await this.back();
+                else {
+                    const latest = await ForumStorage.get(bar.id, 'post:' + post.id);
+                    if (route !== this.route) return;
+                    if (!latest) return this.back();
+                    this.bar = saved;
+                    this.post = latest;
+                    this.page = 0;
+                    await this.render();
+                }
+                this.$('forum-notice').textContent = deletePost ? '帖子已删除' : '已清除本帖回复';
+            } catch (error) {
+                hint.textContent = error.message || String(error);
+                hint.hidden = false;
+                this.report(error, dialog);
+            } finally {
+                clear.disabled = !post.expanded || !post.replyCount;
+                remove.disabled = close.disabled = false;
+            }
+        };
+        clear.onclick = () => change(false);
+        remove.onclick = () => change(true);
+        close.onclick = () => dialog.close();
+        const dismissBackdrop = (event) => {
+            if (event.target === dialog && !close.disabled) dialog.close();
+        };
+        const dismissEsc = (event) => { if (close.disabled) event.preventDefault(); };
+        dialog.setAttribute('aria-labelledby', 'forum-post-settings-title');
+        dialog.addEventListener('click', dismissBackdrop);
+        dialog.addEventListener('cancel', dismissEsc);
+        dialog.addEventListener('close', () => {
+            dialog.removeAttribute('aria-labelledby');
+            dialog.removeEventListener('click', dismissBackdrop);
+            dialog.removeEventListener('cancel', dismissEsc);
+        }, { once: true });
+        dialog.showModal();
+    },
     async uploadAvatar(file) {
         if (!file) return;
+        const dialog = this.$('forum-dialog');
+        const upload = dialog.querySelector('#forum-custom-avatar');
+        if (!dialog.open || !upload) return;
+        this.$('forum-avatar-upload').value = '';
         if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 2 * 1024 * 1024)
             throw Error('请选择不超过 2 MB 的 PNG、JPEG 或 WebP 图片');
         const value = await new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(reader.result);
-            reader.onerror = reject;
+            reader.onerror = () => reject(reader.error || Error('无法读取头像'));
             reader.readAsDataURL(file);
         });
-        const dialog = this.$('forum-dialog');
-        if (!dialog.open) return;
+        // ★ 读图稍晚完成时，若设置已关闭或切换，就不把旧结果带进新表单。
+        if (!dialog.open || !upload.isConnected) return;
         this.pendingAvatar = value;
-        this.$('forum-avatar-upload').value = '';
         dialog.querySelectorAll('[name=forum-avatar]').forEach((r) => (r.checked = false));
-        dialog.querySelector('#forum-custom-avatar').textContent = '已选择图片，保存后生效';
+        upload.textContent = '已选择图片，保存后生效';
     },
     async friend(mid) {
         const bar = this.bar,
@@ -1699,8 +1894,7 @@ const Forum = {
                         return;
                     }
                 }
-                const contactsKey = CONFIG.STORAGE_KEY,
-                    settingsKey = ForumStorage.prefix + 'settings';
+                const contactsKey = CONFIG.STORAGE_KEY;
                 // ★ 角色、绑定、全局许可一起写。任何一步失败，都不能留下一个没有论坛身份的重复联系人。
                 const updated = await ForumStorage.update(
                     bar,
@@ -1746,15 +1940,11 @@ const Forum = {
                             recognized: true,
                             token: old?.token || ForumEngine.id()
                         };
-                        const settings = v[settingsKey] || this.settings;
-                        settings.enabledContacts = [...new Set([...(settings.enabledContacts || []), contact.id])];
-                        s.put(settings, settingsKey);
                         s.put(contacts, contactsKey);
                     },
                     [contactsKey, lease.key]
                 );
-                const [settings, contacts] = await Promise.all([DB.get(settingsKey), DB.get(contactsKey)]);
-                this.settings = settings;
+                const contacts = await DB.get(contactsKey);
                 // 保留现有角色对象引用，避免替换正在私聊或等待后台结果的角色。
                 const added = contacts.find((c) => c.id === updated.links[mid].contactId);
                 if (added && !STATE.contacts.some((c) => c.id === added.id)) STATE.contacts.push(added);
@@ -1848,6 +2038,10 @@ const Forum = {
         bar.order = Date.now();
         bar.links = {};
         delete bar.noticeSequence;
+        // ★ 导入只恢复社区和发言，玩家公共资料继续采用本机论坛的统一设置。
+        const player = bar.members.find((member) => member.id === 'player');
+        for (const field of ['name', 'signature', 'avatar', 'cover'])
+            if (this.settings[field] != null) player[field] = this.settings[field];
         bar.paused = false;
         if (mode === 'freeze') bar.settledAt = Date.now();
         parsed.links.forEach((l) => {
@@ -1870,6 +2064,7 @@ const Forum = {
         if (!confirm(`清除「${bar.name}」的所有帖子和回复？\n吧内成员和设置会保留。帖子清除后无法恢复。`)) return false;
         const route = this.route;
         const saved = await ForumStorage.clearPosts(bar);
+        void this.refreshReplyBadge();
         if (route === this.route && this.bar?.id === bar.id) {
             this.route++;
             this.bar = saved;
@@ -1897,6 +2092,7 @@ const Forum = {
         )
             return false;
         await ForumStorage.remove(bar);
+        void this.refreshReplyBadge();
         if (route === this.route) {
             if (this.bar?.id === id) await this.open();
             else await this.render();

@@ -12,6 +12,8 @@ function setup() {
         CONFIG: { STORAGE_KEY: 'contacts' },
         STATE: { contacts: [] },
         ForumEngine: { id: () => 'new-' + ++next, participate() {} },
+        ForumRules: require('../js/forum-rules.js'),
+        App: { bindProbabilityPair() {} },
         ForumModel: {}
     });
     for (const file of ['js/forum-storage.js', 'js/forum.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
@@ -143,31 +145,30 @@ test('分吧页只填入总设置的统一昵称与完整人设，不能生成�
     assert.equal(page.node('[role=alert]').hidden, true);
 });
 
-test('归纳使用正在选择的论坛预设与完整设定，未选、空设定或取消确认不调用', async () => {
+test('归纳可使用全局 API 或当前选中的预设，空设定或取消确认不调用', async () => {
     const env = setup();
     let calls = 0;
     const long = '完整生成😀'.repeat(400);
     env.ctx.ForumModel.summarizePersona = async (settings, prompt) => {
         calls++;
-        assert.equal(settings.preset, '新选预设');
+        assert.equal(settings.preset, calls === 1 ? '' : '新选预设');
         assert.equal(prompt, '完整设定');
         return { nickname: '苔痕', persona: long };
     };
     const page = contactPage(env, { preset: '' });
     await page.generate();
-    assert.equal(calls, 0);
-    assert.match(page.node('#persona-summary-hint').textContent, /选择/);
+    assert.equal(calls, 1);
     page.preset.value = '新选预设';
     page.contact.prompt = '';
     await page.generate();
-    assert.equal(calls, 0);
+    assert.equal(calls, 1);
     page.contact.prompt = '完整设定';
     env.ctx.confirm = () => false;
     await page.generate();
-    assert.equal(calls, 0);
+    assert.equal(calls, 1);
     env.ctx.confirm = () => true;
     await page.generate();
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
     assert.equal(page.node('#edit-persona-summary').value, long);
     assert.equal(page.node('[name=forumNickname]').value, '苔痕');
     assert.equal(page.node('#persona-summary-count').textContent, `${Array.from(long).length} 字`);
@@ -376,6 +377,23 @@ test('分吧保存采用最新的全局预设和加好友模式，只有总设�
     await home.save();
     assert.equal(home.records()[key].preset, '预设');
     assert.equal(home.records()[key].friendMode, 'request');
+});
+
+test('论坛头像只在总设置显示，分吧保存沿用最新的全局头像', async () => {
+    const sub = await settingsPage({ changed: false, bar: true });
+    const { forum, storage } = sub.env;
+    const key = storage.prefix + 'settings';
+    const avatar = 'data:image/png;base64,abc';
+    sub.records()[key] = { ...forum.settings, avatar: 8, customAvatar: avatar };
+    assert.doesNotMatch(sub.dialog.innerHTML, /选择论坛头像|name="forum-avatar"/);
+    await sub.save();
+    assert.equal(sub.records()[key].avatar, 8);
+    assert.equal(sub.records()[key].customAvatar, avatar);
+    assert.equal(sub.records()[storage.key('bar')].members[0].avatar, 8);
+    const home = await settingsPage({ changed: false });
+    assert.match(home.dialog.innerHTML, /选择论坛头像/);
+    assert.match(home.dialog.innerHTML, /<div class="forum-settings-avatar">/);
+    assert.doesNotMatch(home.dialog.innerHTML, /<details[^>]+forum-settings-avatar/);
 });
 
 test('外层取消不提交，未修改归纳不读联系人，事务失败不污染内存，旧档缺键可保存', async () => {
