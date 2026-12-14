@@ -189,13 +189,14 @@ const Forum = {
         if (action === 'load-post') return this.loadPost();
         if (action === 'me') {
             const route = this.route;
-            const unread = await ForumStorage.unreadReplies(await ForumStorage.list());
+            const bars = await ForumStorage.list();
+            const unread = await ForumStorage.unreadReplies(bars);
             if (route !== this.route) return;
             this.remember();
             this.mode = 'my-profile';
             this.tab = unread ? 'inbox' : 'posts';
             this.page = 0;
-            return this.render();
+            return this.render(bars);
         }
         if (action === 'member') {
             this.remember();
@@ -391,6 +392,7 @@ const Forum = {
                 await ForumStorage.atomic([lockKey], (v, s) => {
                     if (v[lockKey]?.owner !== owner) throw Error('创建已过期');
                     s.put(bar, ForumStorage.key(id));
+                    ForumStorage.markReplyActivityReady(id, s);
                     data.posts.forEach((p) => s.put(p, ForumStorage.key(id, 'post:' + p.id)));
                     s.delete(lockKey);
                 });
@@ -461,12 +463,11 @@ const Forum = {
         const reading = () => this.mode === 'post' && this.post?.id === id;
         let lease, saved;
         try {
+            if (currentBar()) this.updatePostLoading(original, id, true);
             const { bar, post, lease: lock } = await ForumStorage.beginPostExpansion(original, id);
             lease = lock;
             if (!lease) saved = post;
             else {
-                if (currentBar() && (reading() || this.mode === 'bar'))
-                    void this.render().catch((e) => this.report(e));
                 const data = await ForumModel.expand(this.settings, bar, post);
                 saved = await ForumStorage.finishPostExpansion(bar, id, lease, (latest, seed, store, values) => {
                     if (data.speakers.some(({ id: speaker }) => latest.links[speaker]?.contactId !== bar.links[speaker]?.contactId))
@@ -475,7 +476,7 @@ const Forum = {
                     seed.body = data.body;
                     seed.expanded = true;
                     this.writeReplies(latest, seed, data.replies, data.speakers, store, [], true);
-                });
+                }, this.speakerContactKeys(bar, data.speakers));
             }
         } catch (e) {
             if (currentBar() && (route === this.route || reading())) this.report(e);
@@ -484,13 +485,41 @@ const Forum = {
             this.loadingPosts.delete(key);
             if (currentBar() && (reading() || this.mode === 'bar')) {
                 // ★ 后到的结果只刷新所属卡片或当前打开的原帖，保留用户已经切换到的页面。
-                if (saved && reading()) this.post = saved;
-                await this.render();
+                if (saved) {
+                    if (reading()) this.post = saved;
+                    await this.render();
+                } else this.updatePostLoading(original, id, false);
             }
         }
     },
     postLoadKey(bar, postId) {
         return `${bar.id}:${bar.instance}:${postId}`;
+    },
+    loadPostButton(postId, loading) {
+        return `<button type="button" data-forum="load-post" data-id="${this.esc(postId)}"${loading
+            ? ' disabled aria-busy="true">加载中…' : '>加载帖子内容'}</button>`;
+    },
+    updatePostLoading(bar, id, loading) {
+        // ★ 等模型期间只改按钮或列表提示，失败可原地重试，阅读内容和滚动位置不受影响。
+        const key = this.postLoadKey(bar, id);
+        if (this.mode === 'post' && this.post?.id === id && this.postParts?.key === key) {
+            const part = this.postParts.parts.get('load');
+            if (!part) return;
+            part.node.disabled = loading;
+            if (loading) part.node.setAttribute('aria-busy', 'true');
+            else part.node.removeAttribute('aria-busy');
+            part.node.textContent = loading ? '加载中…' : '加载帖子内容';
+            part.html = this.loadPostButton(id, loading);
+        } else if (this.mode === 'bar') {
+            const labels = this.$('forum-body').querySelectorAll?.('[data-forum-load-status]') || [];
+            for (const label of labels) {
+                if (label.dataset.forumLoadStatus === key) label.textContent = loading ? ' · 加载中…' : ' · 未展开';
+            }
+        }
+    },
+    speakerContactKeys(bar, speakers) {
+        // ★ 模型结果只校验本次参与者。绑定了其他吧友的论坛也可以走轻量写入。
+        return speakers.some(({ id }) => bar.links?.[id]) ? [CONFIG.STORAGE_KEY] : [];
     },
     checkSpeakers(bar, speakers, values = {}) {
         const contacts = values[CONFIG.STORAGE_KEY] || STATE.contacts;
@@ -528,7 +557,8 @@ const Forum = {
                 createdAt: at
             };
             refs.set(r.alias, id);
-            store.put(row, ForumStorage.key(bar.id, `reply:${post.id}:${String(base + i).padStart(10, '0')}`));
+            store.put(row, ForumStorage.replyKey(bar.id, post.id, row.sequence));
+            ForumStorage.indexReply(bar.id, row, store);
             if (!historical) {
                 member.lastActiveAt = at;
                 post.lastAuthor = member.id;
@@ -691,7 +721,7 @@ const Forum = {
                         this.writeReplies(b, post, data.replies, data.speakers, s, rows);
                         s.put(post, ForumStorage.key(b.id, 'post:' + post.id));
                     },
-                    [lease.key]
+                    [lease.key, ...this.speakerContactKeys(bar, data.speakers)]
                 );
                 if (updated.noticeSequence > (bar.noticeSequence || 0)) void this.refreshReplyBadge();
                 // ★ 续楼按已发布的帖子提交。列表只更新卡片，路过的其他页面不改当前内容。
@@ -703,7 +733,7 @@ const Forum = {
                     if (route === this.route && data.replies.length && !this.$('forum-search-input').value)
                         this.page = Math.floor((post.replyCount - 1) / 50);
                 }
-                if (reading || this.mode === 'bar') await this.render();
+                if (data.replies.length && (reading || this.mode === 'bar')) await this.render();
                 if (reading && route === this.route && !data.replies.length)
                     this.$('forum-notice').textContent = '暂时没有新回复';
             } finally {
@@ -786,7 +816,7 @@ const Forum = {
                         }
                         if (!manual) b.settledAt = Math.max(Date.now(), b.settledAt);
                     },
-                    [lease.key]
+                    [lease.key, ...this.speakerContactKeys(bar, data.speakers)]
                 );
                 if (manual) {
                     // ★ 主动刷出新主题后回到列表顶部，避免新帖被先前的关键词过滤。
@@ -834,7 +864,17 @@ const Forum = {
         }));
     },
     renderMarkdown(text, keyword) {
-        const html = parseCustomMarkdown(text, { forumPost: true });
+        text = String(text ?? '');
+        // ★ 只缓存净化后的正文。原文相同才复用，搜索高亮随本次关键词计算。
+        this.markdownCache ||= new Map();
+        const cache = this.markdownCache;
+        const cached = cache.get(text);
+        const html = cached ?? parseCustomMarkdown(text, { forumPost: true });
+        if (cached !== undefined) cache.delete(text);
+        if (text.length + html.length <= 16000) {
+            cache.set(text, html);
+            if (cache.size > 96) cache.delete(cache.keys().next().value);
+        }
         if (!keyword) return html;
         // ★ Markdown 解析后只高亮文字节点，保留链接、公式和代码框结构。
         const template = document.createElement('template');
@@ -862,24 +902,88 @@ const Forum = {
             }));
             return lists.flat().sort((a, b) => b.createdAt - a.createdAt).slice(0, limit + 1);
         }
+        if (tab === 'replies') {
+            // ★ 每吧只读可能进入本页的回帖，再合并时间顺序，只查入选项的主楼标题。
+            const lists = await Promise.all(bars.map(async (bar) => {
+                const replies = await ForumStorage.authorReplies(bar, 'player', limit + 1);
+                return replies.map((reply) => ({ bar, reply, createdAt: reply.createdAt }));
+            }));
+            if (!current()) return [];
+            const activity = lists.flat().sort((a, b) => b.createdAt - a.createdAt).slice(0, limit + 1);
+            if (!activity.length) return [];
+            const postKey = ({ bar, reply }) => ForumStorage.key(bar.id, 'post:' + reply.postId);
+            const posts = await ForumStorage.readActivityRecords(activity.map(postKey));
+            return activity.flatMap((item) => {
+                const post = posts.get(postKey(item));
+                return post ? [{ ...item, post }] : [];
+            });
+        }
         const activity = [];
         for (const bar of bars) {
             const posts = await ForumStorage.posts(bar.id);
             if (!current()) return [];
             for (const post of posts) {
-                if (tab === 'posts') {
-                    if (post.author === 'player') activity.push({ bar, post, createdAt: post.createdAt });
-                } else if (post.expanded) {
-                    await ForumStorage.scanReplies(bar.id, post.id, (reply) => {
-                        if (reply.author === 'player') activity.push({ bar, post, reply, createdAt: reply.createdAt });
-                    }, current);
-                    if (!current()) return [];
-                }
+                if (post.author === 'player') activity.push({ bar, post, createdAt: post.createdAt });
             }
         }
         return activity.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit + 1);
     },
-    async render() {
+    activityPreview(text, keyword, excerpt) {
+        // ★ 主页卡片保留可选中的纯文本摘要；命中在正文后面时展示原文中的命中片段。
+        const preview = keyword && text ? App.buildSearchResultPreview(text, keyword) : '';
+        return `<div class="forum-text forum-activity-excerpt">${preview || App.highlightSearchText(
+            excerpt ?? ForumStorage.activityExcerpt(text || '未展开的主题'), keyword
+        )}</div>`;
+    },
+    async memberReplyActivity(bar, author, posts, keyword, limit, current) {
+        const replies = await ForumStorage.authorReplies(bar, author);
+        const byId = new Map(posts.map((post, index) => [post.id, { post, index }]));
+        // ★ 沿用主页原来的展示顺序：先按帖子最后活动，再按帖内楼层。
+        const entries = replies.flatMap((reply) => {
+            const item = byId.get(reply.postId);
+            return item?.post.expanded ? [{ ...item, reply }] : [];
+        }).sort((a, b) => a.index - b.index || a.reply.sequence - b.reply.sequence);
+        if (!keyword) return { count: entries.length, hits: entries.length, items: entries.slice(0, limit) };
+
+        // ★ 只有搜索需要原文，分批只读该吧友的楼层。保留全文命中和精确的匹配总数。
+        const items = [];
+        const key = ({ reply }) => ForumStorage.replyKey(bar.id, reply.postId, reply.sequence);
+        let hits = 0;
+        for (let start = 0; start < entries.length && current(); start += 100) {
+            const batch = entries.slice(start, start + 100);
+            const rows = await ForumStorage.readActivityRecords(batch.map(key));
+            for (const item of batch) {
+                const row = rows.get(key(item));
+                if (row?.id !== item.reply.id || !App.matchesSearch(item.post.title + ' ' + row.text, keyword)) continue;
+                if (++hits <= limit) items.push({ ...item, text: row.text });
+            }
+        }
+        return { count: entries.length, hits, items };
+    },
+    renderPostParts(root, key, htmlParts) {
+        // ★ 主楼、每个母楼和翻页按钮各自更新。分页或续楼时，未变化的节点保留文本选择和焦点。
+        const samePost = this.postParts?.key === key && this.postParts.root === root;
+        const previous = samePost ? this.postParts.parts : new Map();
+        if (!samePost) root.replaceChildren();
+        for (const [id, part] of previous) {
+            if (htmlParts.get(id) !== part.html) part.node.remove();
+        }
+        const parts = new Map();
+        const template = document.createElement('template');
+        let next = root.firstChild;
+        for (const [id, html] of htmlParts) {
+            let part = previous.get(id);
+            if (part?.html !== html) {
+                template.innerHTML = html;
+                part = { html, node: template.content.firstElementChild };
+            }
+            if (part.node !== next) root.insertBefore(part.node, next);
+            next = part.node.nextSibling;
+            parts.set(id, part);
+        }
+        this.postParts = { root, key, parts };
+    },
+    async render(profileBars) {
         const serial = ++this.serial,
             mode = this.mode,
             bar = this.bar,
@@ -916,9 +1020,9 @@ const Forum = {
             )}" data-sequence="${this.esc(reply?.sequence ?? '')}" data-bar="${this.esc(barId || '')}">${h(post.title)}</button>`;
         let html = '',
             hits = 0;
-        let seenBars;
+        let seenBars, postParts;
         if (mode === 'my-profile') {
-            const bars = await ForumStorage.list();
+            const bars = profileBars || await ForumStorage.list();
             if (!current()) return;
             const tab = this.tab;
             const limit = (this.page + 1) * 30;
@@ -949,7 +1053,7 @@ const Forum = {
                 } else {
                     html += `<article class="forum-card forum-link-card">${jump(post, reply, bar.id)}
                         <small>${this.esc(bar.name)} · ${this.date(createdAt)}</small>
-                        ${body(reply?.text || post.body || '未展开的主题')}</article>`;
+                        ${this.activityPreview(post.body, '', reply?.excerpt)}</article>`;
                 }
             }
             if (activity.length > limit) html += button('查看更多', 'more');
@@ -1066,9 +1170,10 @@ const Forum = {
                         ${identity(p.author)}<small class="forum-floor-time">· ${this.date(p.createdAt)}</small>
                     </div>
                         ${first ? '<blockquote>' + h(first.text.slice(0, 160)) + '</blockquote>' : ''}
-                        <small>${p.replyCount} 回复 · ${this.date(p.lastAt)}${
-                        p.expanded ? '' : loading ? ' · 加载中…' : ' · 未展开'
-                    }</small></article>`;
+                        <small>${p.replyCount} 回复 · ${this.date(p.lastAt)}${p.expanded ? '' :
+                        `<span data-forum-load-status="${this.esc(this.postLoadKey(bar, p.id))}">${
+                            loading ? ' · 加载中…' : ' · 未展开'
+                        }</span>`}</small></article>`;
                 }
                 if (hits > (this.page + 1) * 30) html += button('更多帖子', 'more');
             } else if (mode === 'post') {
@@ -1076,16 +1181,15 @@ const Forum = {
                 const floorNumber = (floor) =>
                     `<span class="forum-floor-number" aria-label="第 ${this.esc(floor)} 楼">#${this.esc(floor)}</span>`;
                 // ★ 楼号独占右侧，长标题或昵称换行时仍然留在卡片右上角。
-                html = `<article class="forum-card">
+                postParts = new Map();
+                postParts.set('main', `<article class="forum-card">
                     <header class="forum-floor-heading"><h2>${h(p.title)}</h2>${floorNumber(1)}</header>
                     <div class="forum-floor-meta">${identity(p.author)}<small class="forum-floor-time">${this.date(p.createdAt)}</small></div>
                     ${body(
                     p.body || (p.expanded ? '' : '帖子正文尚未加载。')
-                )}</article>`;
+                )}</article>`);
                 if (!p.expanded) {
-                    html += this.loadingPosts.has(this.postLoadKey(bar, p.id))
-                        ? '<button type="button" data-forum="load-post" disabled aria-busy="true">加载中…</button>'
-                        : button('加载帖子内容', 'load-post', p.id);
+                    postParts.set('load', this.loadPostButton(p.id, this.loadingPosts.has(this.postLoadKey(bar, p.id))));
                 }
                 else {
                     // ★ 阅读只取当前页，全文搜索逐批扫描。通过个人主页跳转时直接取目标页。
@@ -1122,52 +1226,42 @@ const Forum = {
                             </header>
                             ${body(row.text)}${button('回复', 'reply', row.id)}`;
                     };
-                    if (this.page) html += button('上一页', 'previous');
+                    if (this.page) postParts.set('previous', button('上一页', 'previous'));
                     for (const group of this.groupReplies(visible, byId)) {
                         const nested = group.rows.length ? `<div class="forum-nested-list" aria-label="楼中楼">${group.rows.map((row) =>
                             `<section id="forum-row-${this.esc(row.id)}" class="forum-nested">${rowContent(row)}</section>`
                         ).join('')}</div>` : '';
                         if (group.root) {
-                            html += `<article id="forum-row-${this.esc(group.root.id)}" class="forum-card">${rowContent(group.root)}${nested}</article>`;
+                            postParts.set('reply:' + group.root.id, `<article id="forum-row-${this.esc(group.root.id)}" class="forum-card">${rowContent(group.root)}${nested}</article>`);
                         } else {
                             // ★ 损坏旧档的缺失引用也收在主楼内，不能把楼中楼当作独立楼层。
-                            html = html.replace('</article>', nested + '</article>');
+                            postParts.set('main', postParts.get('main').replace('</article>', nested + '</article>'));
                         }
                     }
-                    if (hits > start + 50) html += button('下一页', 'more');
+                    if (hits > start + 50) postParts.set('next', button('下一页', 'more'));
                     if (keyword && match(p.title + ' ' + p.body + ' ' + member(p.author)?.name)) hits++;
-                    html += `<div class="forum-toolbar">${button('回复主楼', 'reply')}${button(
+                    postParts.set('toolbar', `<div class="forum-toolbar">${button('回复主楼', 'reply')}${button(
                         '看看新回复',
                         'simulate'
-                    )}</div>`;
+                    )}</div>`);
                 }
             } else if (mode === 'profile') {
                 const m = member(profile);
                 if (!m) return;
                 const own = posts.filter((p) => p.author === m.id).sort((a, b) => b.createdAt - a.createdAt);
-                let count = 0,
-                    items = [];
                 const limit = (this.page + 1) * 30;
-                for (const p of posts.sort((a, b) => b.lastAt - a.lastAt)) {
-                    if (p.expanded)
-                        await ForumStorage.scanReplies(
-                            bar.id,
-                            p.id,
-                            (r) => {
-                                if (r.author !== m.id) return;
-                                count++;
-                                if (this.tab === 'replies' && match(p.title + ' ' + r.text) && ++hits <= limit)
-                                    items.push({ p, r });
-                            },
-                            current
-                        );
-                    if (!current()) return;
-                }
+                let count, items;
                 if (this.tab === 'posts') {
+                    count = await ForumStorage.authorReplyCount(bar, m.id);
                     const list = own.filter((p) => match(p.title + ' ' + (p.body || '')));
                     hits = list.length;
-                    items = list.slice(0, limit).map((p) => ({ p }));
+                    items = list.slice(0, limit).map((post) => ({ post, text: post.body }));
+                } else {
+                    ({ count, hits, items } = await this.memberReplyActivity(
+                        bar, m.id, posts.sort((a, b) => b.lastAt - a.lastAt), keyword, limit, current
+                    ));
                 }
+                if (!current()) return;
                 const link = bar.links[m.id];
                 const canChat =
                     link?.recognize && link.recognized && STATE.contacts.some((c) => c.id === link.contactId);
@@ -1186,15 +1280,19 @@ const Forum = {
                     'tab',
                     'replies'
                 )}</div>`;
-                for (const { p, r } of items)
-                    html += `<article class="forum-card forum-link-card">${jump(p, r)}${body(
-                        r?.text || p.body || '未展开的主题'
+                for (const { post, reply, text } of items)
+                    html += `<article class="forum-card forum-link-card">${jump(post, reply)}${this.activityPreview(
+                        text, keyword, reply?.excerpt
                     )}</article>`;
                 if (hits > limit) html += button('更多发言', 'more');
             }
         }
         if (!current()) return;
-        root.innerHTML = html || '<p class="forum-empty">暂时没有内容</p>';
+        if (postParts) this.renderPostParts(root, this.postLoadKey(bar, this.post.id), postParts);
+        else {
+            this.postParts = null;
+            root.innerHTML = html || '<p class="forum-empty">暂时没有内容</p>';
+        }
         root.querySelector('[data-forum="join"]')?.addEventListener('click', () =>
             this.joinDialog().catch((e) => this.report(e))
         );
@@ -2055,7 +2153,12 @@ const Forum = {
                 };
         });
         await ForumStorage.atomic([], (v, s) => {
-            for (const [key, value] of Object.entries(records)) s.put(value, ForumStorage.key(bar.id, key));
+            // ★ 单吧备份只包含原始发言；导入时随正文一起建立本机索引。
+            for (const [key, value] of Object.entries(records)) {
+                s.put(value, ForumStorage.key(bar.id, key));
+                if (key.startsWith('reply:')) ForumStorage.indexReply(bar.id, value, s);
+            }
+            ForumStorage.markReplyActivityReady(bar.id, s);
         });
         this.$('forum-import').value = '';
         await this.render();

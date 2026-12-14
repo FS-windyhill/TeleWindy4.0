@@ -19822,6 +19822,7 @@ async function copyMarkdownCode(button) {
 /**
  * 聊天、线下模式和论坛共用 Markdown 解析。论坛正文仅渲染 Markdown，HTML 源码按文本显示。
  */
+let forumMarkdownRenderer;
 function parseCustomMarkdown(text, { forumPost = false } = {}) {
     if (!text) return '';
 
@@ -19864,11 +19865,14 @@ function parseCustomMarkdown(text, { forumPost = false } = {}) {
         headerIds: false
     };
     if (forumPost) {
-        const renderer = new marked.Renderer();
-        renderer.html = ({ text }) => App.escapeHtml(text);
-        renderer.image = ({ text }) => App.escapeHtml(text);
-        renderer.hr = () => '<div class="chat-separator" role="separator"></div>';
-        options.renderer = renderer;
+        // ★ 论坛同步解析共用一份渲染器；聊天和其他页面继续使用各自的默认规则。
+        if (!forumMarkdownRenderer) {
+            forumMarkdownRenderer = new marked.Renderer();
+            forumMarkdownRenderer.html = ({ text }) => App.escapeHtml(text);
+            forumMarkdownRenderer.image = ({ text }) => App.escapeHtml(text);
+            forumMarkdownRenderer.hr = () => '<div class="chat-separator" role="separator"></div>';
+        }
+        options.renderer = forumMarkdownRenderer;
     }
     let rawHtml = marked.parse(processedText, options);
 

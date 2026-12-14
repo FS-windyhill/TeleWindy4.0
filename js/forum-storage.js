@@ -10,8 +10,8 @@ const ForumStorage = {
     get expansionSlotsKey() {
         return this.prefix + 'expand-slots';
     },
-    isExpansionLockKey(key) {
-        return key === this.expansionSlotsKey || /^TW_FORUM_V1:[^:]+:op:expand:/.test(key);
+    isLocalOnlyKey(key) {
+        return key === this.expansionSlotsKey || /^TW_FORUM_V1:[^:]+:(?:op:expand:|author-reply:|author-replies-v1$)/.test(key);
     },
     key(id, tail = 'meta') {
         return `${this.prefix}${id}:${tail}`;
@@ -89,10 +89,9 @@ const ForumStorage = {
     },
     async update(bar, change, extra = []) {
         const key = this.key(bar.id);
-        // ★ 无联系人参与时不读取整份聊天记录。添加联系人时，调用方通过 extra 显式请求。
-        const contactKeys = Object.keys(bar.links || {}).length ? [CONFIG.STORAGE_KEY] : [];
+        // ★ 联系人和私聊同存一键。只有确实要检查发言权限或修改联系人时才显式读取。
         return this.atomic(
-            [...new Set([key, ...contactKeys, ...extra])],
+            [...new Set([key, ...extra])],
             (values, store) => {
                 const current = values[key];
                 if (!current || current.instance !== bar.instance || current.version !== bar.version)
@@ -147,6 +146,84 @@ const ForumStorage = {
     async replies(id, postId, start = 0, limit) {
         return this.range(this.key(id, `reply:${postId}:`), String(start).padStart(10, '0'), limit);
     },
+    // ===== 个人发言索引 START =====
+    replyKey(barId, postId, sequence) {
+        return this.key(barId, `reply:${postId}:${String(sequence).padStart(10, '0')}`);
+    },
+    replyActivityKey(barId, row) {
+        // ★ 时间倒序，同一时刻仍按原本的帖子键和楼层顺序排列。
+        const time = String(Number.MAX_SAFE_INTEGER - row.createdAt).padStart(16, '0');
+        const sequence = String(row.sequence).padStart(10, '0');
+        return this.key(barId, `author-reply:${row.author}:${time}:${row.postId}:${sequence}`);
+    },
+    activityExcerpt(text) {
+        const chars = Array.from(text.trim().slice(0, 360));
+        return chars.length > 180 ? chars.slice(0, 180).join('') + '…' : chars.join('');
+    },
+    indexReply(barId, row, store) {
+        // ★ 索引只保存跳转位置和短摘要，搜索全文时再按位置取原楼层。
+        const { id, postId, sequence, createdAt, text } = row;
+        store.put({ id, postId, sequence, createdAt, excerpt: this.activityExcerpt(text) }, this.replyActivityKey(barId, row));
+    },
+    markReplyActivityReady(barId, store) {
+        store.put(true, this.key(barId, 'author-replies-v1'));
+    },
+    async ensureReplyActivity(bar) {
+        const marker = this.key(bar.id, 'author-replies-v1');
+        if ((await this.readActivityRecords([marker])).get(marker)) return;
+        const barKey = this.key(bar.id), prefix = this.key(bar.id, 'reply:');
+        return this.atomic([marker, barKey], (values, store) => {
+            if (values[marker] || values[barKey]?.instance !== bar.instance) return;
+            // ★ 旧档首次浏览发言时补索引。楼层、索引和完成标记在同一事务内，失败后可重试。
+            const request = store.openCursor(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) {
+                    this.markReplyActivityReady(bar.id, store);
+                    return;
+                }
+                this.indexReply(bar.id, cursor.value, store);
+                cursor.continue();
+            };
+        });
+    },
+    async authorReplies(bar, author, limit) {
+        await this.ensureReplyActivity(bar);
+        return this.range(this.key(bar.id, `author-reply:${author}:`), '', limit);
+    },
+    async authorReplyCount(bar, author) {
+        await this.ensureReplyActivity(bar);
+        const prefix = this.key(bar.id, `author-reply:${author}:`);
+        const db = await DB.open();
+        try {
+            return await new Promise((resolve, reject) => {
+                const tx = db.transaction(DB.storeName, 'readonly');
+                const request = tx.objectStore(DB.storeName).count(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+        } finally {
+            db.close();
+        }
+    },
+    async readActivityRecords(keys) {
+        const db = await DB.open();
+        try {
+            return await new Promise((resolve, reject) => {
+                const tx = db.transaction(DB.storeName, 'readonly');
+                const store = tx.objectStore(DB.storeName), rows = new Map();
+                for (const key of new Set(keys)) {
+                    const request = store.get(key);
+                    request.onsuccess = () => { if (request.result) rows.set(key, request.result); };
+                }
+                tx.oncomplete = () => resolve(rows);
+                tx.onabort = () => reject(tx.error);
+            });
+        } finally {
+            db.close();
+        }
+    },
+    // ===== 个人发言索引 END =====
     async hasGeneratedReplies(id, post, current) {
         if (!post.expanded || !post.replyCount) return false;
         if (typeof post.generatedReplies === 'boolean') return post.generatedReplies;
@@ -333,10 +410,9 @@ const ForumStorage = {
             return { bar: latest, post, lease: { key, owner, slotKey } };
         });
     },
-    async finishPostExpansion(bar, postId, lease, write) {
+    async finishPostExpansion(bar, postId, lease, write, extra = []) {
         const barKey = this.key(bar.id), postKey = this.key(bar.id, 'post:' + postId);
-        const contactKeys = Object.keys(bar.links).length ? [CONFIG.STORAGE_KEY] : [];
-        return this.atomic([barKey, postKey, lease.key, ...contactKeys], (values, store) => {
+        return this.atomic([barKey, postKey, lease.key, ...extra], (values, store) => {
             const latest = values[barKey], post = values[postKey], lock = values[lease.key];
             if (latest?.instance !== bar.instance || !post) throw Error('帖子已删除');
             if (post.expanded) return post;
@@ -388,12 +464,13 @@ const ForumStorage = {
             if (latest?.instance !== bar.instance || latest.version !== bar.version)
                 throw Error('存档已变化，请刷新后重新确认');
             // ★ 同一事务清除正文、楼层、待注入片段和旧请求锁。版本递增后，迟到的生成无法插回帖子。
-            for (const kind of ['post:', 'reply:', 'batch:', 'op:', 'notice:']) {
+            for (const kind of ['post:', 'reply:', 'batch:', 'op:', 'notice:', 'author-reply:']) {
                 const prefix = this.key(bar.id, kind);
                 store.delete(IDBKeyRange.bound(prefix, prefix + '\uffff'));
             }
             latest.version++;
             latest.settledAt = Date.now();
+            this.markReplyActivityReady(bar.id, store);
             if (latest.noticeSequence) store.put(latest.noticeSequence, this.key(bar.id, 'notice-seen'));
             store.put(latest, key);
             return latest;
@@ -425,6 +502,7 @@ const ForumStorage = {
                 const row = replies.result;
                 if (row) {
                     replyIds.add(row.value.id);
+                    store.delete(this.replyActivityKey(bar.id, row.value));
                     row.delete();
                     row.continue();
                     return;

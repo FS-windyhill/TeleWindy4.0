@@ -47,6 +47,70 @@ test('分页与搜索命中深层楼中楼时补齐跨页祖先，并归入同�
     assert.equal(readsAfterCancel, 0);
 });
 
+test('看帖 Markdown 缓存只复用完全相同的原文，等长修改仍重新净化', () => {
+    const { ctx, forum } = setup();
+    let parses = 0;
+    ctx.parseCustomMarkdown = (text, options) => {
+        assert.equal(options.forumPost, true);
+        parses++;
+        return '<p>' + text + '</p>';
+    };
+    assert.equal(forum.renderMarkdown('第一段', ''), '<p>第一段</p>');
+    assert.equal(forum.renderMarkdown('第一段', ''), '<p>第一段</p>');
+    assert.equal(forum.renderMarkdown('第二段', ''), '<p>第二段</p>');
+    assert.equal(parses, 2);
+});
+
+test('看帖局部更新保留主楼和未变回复，加载失败可原地重试', () => {
+    const { ctx, forum } = setup();
+    const nodes = [];
+    const root = {
+        get firstChild() { return nodes[0] ?? null; },
+        replaceChildren() { nodes.splice(0); },
+        insertBefore(node, anchor) {
+            if (nodes.includes(node)) node.remove();
+            nodes.splice(anchor ? nodes.indexOf(anchor) : nodes.length, 0, node);
+        }
+    };
+    ctx.document.createElement = () => ({
+        content: {},
+        set innerHTML(html) {
+            this.content.firstElementChild = {
+                html, attributes: new Map(),
+                get nextSibling() { return nodes[nodes.indexOf(this) + 1] ?? null; },
+                setAttribute(name, value) { this.attributes.set(name, value); },
+                removeAttribute(name) { this.attributes.delete(name); },
+                remove() { nodes.splice(nodes.indexOf(this), 1); }
+            };
+        }
+    });
+    ctx.App.escapeHtml = String;
+    const bar = { id: 'bar', instance: 'i' }, id = 'post';
+    Object.assign(forum, { mode: 'post', post: { id } });
+    const key = forum.postLoadKey(bar, id);
+    const parts = new Map([['main', '<article>主楼</article>'], ['load', forum.loadPostButton(id, false)]]);
+    forum.renderPostParts(root, key, parts);
+    const [main, load] = nodes;
+    forum.updatePostLoading(bar, id, true);
+    assert.equal(load.disabled, true);
+    assert.equal(load.attributes.get('aria-busy'), 'true');
+    forum.updatePostLoading(bar, id, false);
+    assert.equal(load.disabled, false);
+    assert.equal(load.attributes.has('aria-busy'), false);
+
+    parts.delete('load');
+    parts.set('reply:a', '<article>旧回复</article>');
+    parts.set('reply:b', '<article>另一条回复</article>');
+    forum.renderPostParts(root, key, parts);
+    const [, first, second] = nodes;
+    parts.set('reply:b', '<article>另一条回复及楼中楼</article>');
+    forum.renderPostParts(root, key, parts);
+    assert.equal(nodes[0], main);
+    assert.equal(nodes[1], first);
+    assert.notEqual(nodes[2], second);
+    assert.equal(nodes.length, 3);
+});
+
 test('暂停时手动刷新可重复生成，含未展开标题去重且不推进自动结算时间', async () => {
     const { ctx, forum, storage } = setup();
     const notice = { textContent: '' };

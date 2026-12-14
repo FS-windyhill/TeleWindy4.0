@@ -511,8 +511,8 @@ const Storage = {
         // 通常为了保持原来的行为一致性，我们在这里把对象转回字符串给下载文件用
         const exportData = {};
         for (const [key, val] of Object.entries(data)) {
-            // ★ 正在加载的页和并发名额属于本机短期状态，恢复备份不需要占住它们。
-            if (typeof ForumStorage !== 'undefined' && ForumStorage.isExpansionLockKey(key)) continue;
+            // ★ 加载锁和发言索引都属于本机。备份只保留恢复时需要的原始记录。
+            if (typeof ForumStorage !== 'undefined' && ForumStorage.isLocalOnlyKey(key)) continue;
             exportData[key] = (typeof val === 'object') ? JSON.stringify(val) : val;
         }
 
@@ -532,7 +532,7 @@ const Storage = {
         const objectKeys = new Set([CONFIG.SETTINGS_KEY, CONFIG.MOMENTS_SETTINGS_KEY, CONFIG.POMODORO_KEY,
             CONFIG.MAIN_CONTEXT_LOG_KEY, CONFIG.AGENT_CONTEXT_LOG_KEY, CONFIG.PROACTIVE_CONTEXT_LOG_KEY]);
         const entries = Object.entries(data).filter(([key]) =>
-            typeof ForumStorage === 'undefined' || !ForumStorage.isExpansionLockKey(key));
+            typeof ForumStorage === 'undefined' || !ForumStorage.isLocalOnlyKey(key));
         if (!entries.some(([key]) => listKeys.has(key) || objectKeys.has(key) || /^TW_USAGE_V[12]:/.test(key))) {
             throw new Error('导入失败：没有找到 TeleWindy 备份记录');
         }

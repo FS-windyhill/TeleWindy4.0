@@ -7,6 +7,7 @@ const { webcrypto } = require('node:crypto');
 // ★ 通过模拟响应与内存事务验证规则；测试不会连接任何 API。
 function setup() {
     const data = new Map();
+    const rangeKeys = (records, { first, last }) => [...records.keys()].filter((key) => key >= first && key <= last).sort();
     const ctx = vm.createContext({
         crypto: webcrypto,
         console,
@@ -46,13 +47,14 @@ function setup() {
                             queueMicrotask(() => {
                                 req.result = read();
                                 req.onsuccess();
-                                if (!--queued) tx.oncomplete();
+                                if (!--queued) tx.oncomplete?.();
                             });
                             return req;
                         };
                         tx.objectStore = () => ({
                             get: (key) => request(() => data.get(key)),
-                            count: ({ first, last }) => request(() => [...data.keys()].filter((key) => key >= first && key <= last).length)
+                            count: (range) => request(() => rangeKeys(data, range).length),
+                            getAll: (range, limit) => request(() => rangeKeys(data, range).slice(0, limit).map((key) => data.get(key)))
                         });
                         return tx;
                     }
@@ -88,7 +90,25 @@ function setup() {
     storage.atomic = async (keys, fn) => {
         const draft = new Map(structuredClone([...data]));
         const values = Object.fromEntries(keys.map((k) => [k, structuredClone(draft.get(k))]));
-        const result = fn(values, { put: (v, k) => draft.set(k, structuredClone(v)), delete: (k) => draft.delete(k) });
+        const pending = [];
+        const result = fn(values, {
+            put: (value, key) => draft.set(key, structuredClone(value)),
+            delete: (key) => typeof key === 'string' ? draft.delete(key) : rangeKeys(draft, key).forEach((item) => draft.delete(item)),
+            openCursor(range) {
+                const request = {};
+                const keys = rangeKeys(draft, range);
+                const visit = () => {
+                    const key = keys.shift();
+                    request.result = key ? {
+                        value: structuredClone(draft.get(key)), delete: () => draft.delete(key), continue: () => pending.push(visit)
+                    } : null;
+                    request.onsuccess();
+                };
+                pending.push(visit);
+                return request;
+            }
+        });
+        while (pending.length) pending.shift()();
         data.clear();
         for (const [k, v] of draft) data.set(k, v);
         return result;
@@ -592,29 +612,13 @@ test('单帖清回复或删除只清本帖记录和通知，旧生成快照不�
     const key = (tail) => h.storage.key(b.id, tail);
     for (const [tail, value] of [
         ['post:target', post], ['post:other', { id: 'other' }],
-        ['reply:target:0000000000', { id: 'old-reply' }], ['reply:other:0000000000', { id: 'other-reply' }],
+        ['reply:target:0000000000', { id: 'old-reply', postId: 'target', author: 'player', createdAt: 2, sequence: 0, text: '目标' }],
+        ['reply:other:0000000000', { id: 'other-reply', postId: 'other', author: 'player', createdAt: 2, sequence: 0, text: '另一个帖子' }],
         ['batch:legacy', { id: 'member:old-reply' }], ['batch:new', { postId: 'target' }], ['batch:other', { postId: 'other' }],
         ['notice:000000000001', { postId: 'target' }], ['notice:000000000002', { postId: 'other' }],
         ['op:reply:target', { owner: 'old-request' }]
     ]) h.data.set(key(tail), structuredClone(value));
-    const atomic = h.storage.atomic;
-    h.storage.atomic = (keys, change) => atomic(keys, (values, store) => {
-        const pending = [];
-        store.openCursor = ({ first, last }) => {
-            const request = {};
-            const keys = [...h.data.keys()].filter((key) => key >= first && key <= last);
-            const visit = () => {
-                const next = keys.shift();
-                request.result = next ? { value: h.data.get(next), delete: () => store.delete(next), continue: () => pending.push(visit) } : null;
-                request.onsuccess();
-            };
-            pending.push(visit);
-            return request;
-        };
-        const result = change(values, store);
-        while (pending.length) pending.shift()();
-        return result;
-    });
+    assert.equal(await h.storage.authorReplyCount(b, 'player'), 2);
     const updated = await h.storage.removePostContent(b, post, false);
     const saved = h.data.get(key('post:target'));
     assert.equal(saved.body, post.body);
@@ -625,6 +629,7 @@ test('单帖清回复或删除只清本帖记录和通知，旧生成快照不�
     assert.equal(h.data.has(key('batch:new')), false);
     assert.equal(h.data.has(key('notice:000000000001')), false);
     assert.equal(h.data.has(key('op:reply:target')), false);
+    assert.deepEqual(Array.from(await h.storage.authorReplies(updated, 'player'), (row) => row.id), ['other-reply']);
     await assert.rejects(h.storage.update(b, () => assert.fail('旧版本仍可写入')), /存档已变化/);
     await h.storage.removePostContent(updated, saved, true);
     assert.equal(h.data.has(key('post:target')), false);
@@ -708,6 +713,61 @@ test('没有论坛来源时零写入，0轮关闭，快照只存引用', async (
     h.ctx.CONFIG.FORUM_INJECT_COUNT = 0;
     assert.equal(await h.context.context('cid', 'two'), null);
 });
+test('已有绑定时普通写入不取联系人，仅关联发言者使用事务内最新联系人校验', async () => {
+    const h = setup(), b = bar(h);
+    const atomic = h.storage.atomic;
+    const reads = [];
+    h.storage.atomic = (keys, change) => {
+        reads.push([...keys]);
+        return atomic(keys, change);
+    };
+    const changed = await h.storage.update(b, (saved) => { saved.paused = true; });
+    assert.deepEqual(reads[0], [h.storage.key(b.id)]);
+    assert.equal(h.forum.speakerContactKeys(b, [{ id: 'player' }]).length, 0);
+
+    // ★ 模拟另一页删掉联系人，本页内存里仍有旧角色。模型结果必须回滚。
+    h.data.set('contacts', []);
+    const speakers = [{ id: b.members[1].id }];
+    await assert.rejects(h.storage.update(changed, (latest, _store, values) => {
+        h.forum.checkSpeakers(latest, speakers, values);
+    }, h.forum.speakerContactKeys(changed, speakers)), /参与权限已变化/);
+    assert.deepEqual(reads[1], [h.storage.key(b.id), 'contacts']);
+    assert.equal(h.data.get(h.storage.key(b.id)).version, changed.version);
+});
+
+test('旧发言补索引后按作者分页，全文搜索命中摘要之外，清吧同时清除索引', async () => {
+    const h = setup(), b = bar(h), member = b.members[1].id;
+    const posts = [{ id: 'a', title: '旧帖', expanded: true }, { id: 'b', title: '新帖', expanded: true }];
+    for (const post of posts) h.data.set(h.storage.key(b.id, 'post:' + post.id), post);
+    const rows = [
+        { id: 'older', postId: 'a', sequence: 0, createdAt: 10, author: 'player', text: '较早' },
+        { id: 'latest', postId: 'b', sequence: 0, createdAt: 20, author: 'player', text: '较晚' },
+        { id: 'member', postId: 'b', sequence: 1, createdAt: 21, author: member, text: '正文'.repeat(120) + '末尾关键词' }
+    ];
+    for (const row of rows) h.data.set(h.storage.replyKey(b.id, row.postId, row.sequence), row);
+    h.ctx.App.matchesSearch = (text, keyword) => text.includes(keyword);
+    h.storage.scanReplies = () => assert.fail('个人主页不应逐帖扫楼');
+    assert.equal(await h.storage.authorReplyCount(b, member), 1);
+    const activity = await h.forum.myActivity([b], 'replies', 1, () => true);
+    assert.deepEqual(Array.from(activity, ({ reply, post }) => [reply.id, post.title]), [['latest', '新帖'], ['older', '旧帖']]);
+    assert.equal((await h.storage.authorReplies(b, 'player', 1))[0].id, 'latest');
+    const results = await h.forum.memberReplyActivity(b, member, posts, '末尾关键词', 1, () => true);
+    assert.equal(results.hits, 1);
+    assert.equal(results.items[0].reply.excerpt.includes('末尾关键词'), false);
+    assert.equal(results.items[0].text, rows[2].text);
+    assert.equal([...h.data.keys()].filter((key) => h.storage.isLocalOnlyKey(key)).length, 4);
+    await h.storage.clearPosts(b);
+    assert.equal(await h.storage.authorReplyCount(b, member), 0);
+    assert.equal((await h.storage.authorReplies(b, 'player')).length, 0);
+});
+
+test('失效的空私聊快照不启动写事务或清理聊天历史', async () => {
+    const h = setup();
+    h.storage.atomic = () => assert.fail('空快照不应启动事务');
+    h.context.prune = () => assert.fail('空快照不应清理聊天历史');
+    await h.context.consume({ turnId: 'old', contactId: 'cid', items: [] });
+});
+
 test('20个独立本地SVG头像及8张既有封面均在发布清单', () => {
     const manifest = fs.readFileSync('publish-files.txt', 'utf8');
     const distinct = new Set();

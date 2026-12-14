@@ -107,7 +107,8 @@ const ForumContext = {
             await ForumStorage.atomic(remove, (values, store) => remove.forEach((key) => store.delete(key)));
     },
     async consume(snapshot) {
-        if (!snapshot?.turnId) return;
+        // ★ 已撤销权限或来源已删时，旧轮次可能只剩空快照。没有可消费的片段就不清扫历史。
+        if (!snapshot?.turnId || !snapshot.items?.length) return;
         const keys = snapshot.items.map((r) => ForumStorage.key(r.barId, 'batch:' + r.id));
         const metaKeys = [...new Set(snapshot.items.map((r) => ForumStorage.key(r.barId)))];
         await ForumStorage.atomic([...keys, ...metaKeys], (v, s) => {
