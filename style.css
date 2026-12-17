@@ -9402,12 +9402,12 @@ body.dark-mode .countdown-item {
     appearance: none;
     -webkit-appearance: none;
     position: relative;
-    width: 20px;
-    min-width: 20px;
-    max-width: 20px;
-    height: 20px;
-    min-height: 20px;
-    max-height: 20px;
+    width: 23px;
+    min-width: 23px;
+    max-width: 23px;
+    height: 23px;
+    min-height: 23px;
+    max-height: 23px;
     inline-size: 20px;
     block-size: 20px;
     box-sizing: border-box;
