@@ -17,8 +17,8 @@
     <!-- ★ KaTeX 的脚本、样式和字体随同一官方版本更新；版本参数让旧页面缓存及时失效。 -->
     <link rel="stylesheet" href="./vendor/katex/katex.min.css?v=0.19.1">
 
-    <!-- ★ TO DO 导入导出弹窗样式更新，版本参数避免 PWA 沿用旧样式。 -->
-    <link rel="stylesheet" href="./style.css?v=20261217-todo-transfer">
+    <!-- ★ TO DO 打勾交互与导入导出弹窗样式更新，版本参数避免 PWA 沿用旧样式。 -->
+    <link rel="stylesheet" href="./style.css?v=20261217-todo-check-fix">
 </head>
 <body>
 
@@ -3730,7 +3730,7 @@
     <script src="./js/forum-model.js?v=20261214-forum-actions"></script>
     <script src="./js/forum-context.js?v=20261214-forum-activity"></script>
     <script src="./js/forum.js?v=20261214-forum-activity"></script>
-    <script src="./script.js?v=20261214-forum-activity"></script>
+    <script src="./script.js?v=20261217-todo-check-fix"></script>
 <script>
     document.getElementById('usage-entry').addEventListener('click', () => UsageStats.open().catch(console.warn));
     document.getElementById('usage-entry').addEventListener('keydown', e => { if(e.key === 'Enter' || e.key === ' ') { e.preventDefault(); UsageStats.open().catch(console.warn); } });

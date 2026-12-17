@@ -548,10 +548,13 @@
 //     - openTodoTimeModal(id): 打开 TO DO 时间段弹窗，并同步手写输入和系统时间控件
 //     - saveTodoTimeFromModal(): 保存 TO DO 时间段，校验 HH:mm 和开始/结束顺序
 //     - normalizeTodoTimeValue(value): 兼容 930 / 09:30 / 9:5 等手写输入并转成 HH:mm
-//     - renderTodoPlans(): 渲染 TO DO 列表，含逾期未完成、日期计划、历史已完成
+//     - renderTodoPlans(): 渲染 TO DO 列表，含逾期未完成、日期计划、历史已完成（保留分组折叠态与滚动位置）
 //     - appendTodoGroup(list, title, items, options): 渲染 TO DO 分组和组内日期胶囊
 //     - createTodoItemElement(item): 创建单条 TO DO DOM
-//     - handleTodoPlanAction(action, id, groupEl): 处理 TO DO 完成、编辑、删除、折叠
+//     - queueSaveTodoPlans(): 串行排队落盘 STATE.todoPlans，避免连续打勾并发写冲突
+//     - scheduleTodoArchiveRender(delayMs) / clearTodoArchiveTimer(): 原地即时打勾后微延迟归档重排
+//     - isTodoGroupCollapsed(groupKey, fallback): 读取分组当前展开/折叠运行态
+//     - handleTodoPlanAction(action, id, groupEl, itemEl): 处理 TO DO 原地打勾+微延迟归档、编辑、删除、折叠
 //     - openCountdownModal(id): 打开新增 / 编辑倒数日弹窗
 //     - closeCountdownModal(): 关闭倒数日弹窗
 //     - setCountdownMode(mode): 切换倒数日页面的倒数 / 正数 Tab
@@ -595,7 +598,8 @@
 //     - getDesktopActivityLevel(count): 按当天请求次数计算热力图深浅等级
 //     - renderDesktopAsyncStatus(): 渲染桌面后台回复接收状态
 //     - saveDesktopSignature(text): 保存桌面独立个性签名
-//     - toggleDesktopTodo(id, checked): 在桌面直接勾选 TO DO 完成状态
+//     - toggleDesktopTodo(id, checked, rowEl): 在桌面仅通过左侧小方框勾选 TO DO，微延迟刷新桌面并同步详情页
+//     - scheduleDesktopTodoRefresh(delayMs) / clearDesktopTodoRefreshTimer(): 桌面打勾后短暂驻留反馈再重排卡片
 //     - clearDesktopAsyncStatus(): 清理桌面显示的后台接收状态
 //     - escapeHtml(text): 渲染 innerHTML 前统一转义可控文本，防止备份/AI内容触发 XSS
 //     - sanitizeImageSrc(src): 过滤朋友圈图片地址，只允许 http/https/blob 和常见图片 data URL
@@ -722,6 +726,9 @@ const STATE = {
     countdownDraftDateOffset: 0,
     editingTodoPlanId: null,
     editingTodoTimeId: null,
+    // ★ 记录用户手动展开/收起的分组（overdue / history / date:YYYY-MM-DD），重排归档时不强制弹回默认折叠态。
+    todoCollapsedGroups: {},
+    todoArchiveTimer: null,
     editingCountdownDayId: null,
     currentScheduleContactId: null,
     editingScheduleEntryId: null,
@@ -742,6 +749,7 @@ const STATE = {
     // ★★★★★ 桌面 START：桌面小组件运行态 ★★★★★
     // 这些只是前端运行时状态；真正要持久化的桌面签名和请求日历放在 settings 里。
     desktopClockTimer: null,
+    desktopTodoRefreshTimer: null,
     desktopLastDateKey: '',
     desktopActivity: { days: {}, lastRenderDate: '' },
     currentMainView: 'desktop',
@@ -5678,7 +5686,24 @@ const App = {
             : `${item.text} 已过 ${Math.abs(diff)} 天`;
     },
 
+    clearDesktopTodoRefreshTimer() {
+        if (STATE.desktopTodoRefreshTimer) {
+            clearTimeout(STATE.desktopTodoRefreshTimer);
+            STATE.desktopTodoRefreshTimer = null;
+        }
+    },
+
+    scheduleDesktopTodoRefresh(delayMs = 360) {
+        // ★ 桌面打勾后短暂保留原地勾选态，看清反馈并防止连点误伤顶上来的下一条，停手后再刷新卡片。
+        this.clearDesktopTodoRefreshTimer();
+        STATE.desktopTodoRefreshTimer = setTimeout(() => {
+            STATE.desktopTodoRefreshTimer = null;
+            this.renderDesktopTodo();
+        }, delayMs);
+    },
+
     renderDesktopTodo() {
+        this.clearDesktopTodoRefreshTimer();
         const list = document.getElementById('desktop-todo-list');
         const countEl = document.getElementById('desktop-todo-count');
         if (!list) return;
@@ -5699,11 +5724,13 @@ const App = {
             return;
         }
 
+        // ★ 不用 <label> 包裹整行：只有点左侧小方框本身才触发打勾，点击文字与空白区域只纯粹跳转进 TO DO 计划页。
         visible.forEach(item => {
-            const row = document.createElement('label');
+            const row = document.createElement('div');
             row.className = 'desktop-todo-item';
+            row.dataset.id = item.id;
             row.innerHTML = `
-                <input type="checkbox" data-id="${this.escapeHtml(item.id)}">
+                <input type="checkbox" data-id="${this.escapeHtml(item.id)}" aria-label="完成待办：${this.escapeHtml(item.text)}">
                 <span class="desktop-todo-text">${this.escapeHtml(item.text)}</span>
             `;
             list.appendChild(row);
@@ -5995,13 +6022,29 @@ const App = {
         this.renderDesktopSignature();
     },
 
-    async toggleDesktopTodo(id) {
-        const item = (STATE.todoPlans || []).find(plan => plan.id === id);
-        if (!item) return;
-        item.done = !item.done;
+    async toggleDesktopTodo(id, checked = undefined, rowEl = null) {
+        const item = (STATE.todoPlans || []).find(plan => plan && plan.id === id);
+        if (!item || item.cancelled === true) return;
+
+        // ★ 以当前复选框的明确状态为准，同步改写内存并即时给出行内完成反馈，再异步串行落盘。
+        const nextDone = typeof checked === 'boolean' ? checked : !item.done;
+        item.done = nextDone;
         item.updatedAt = Date.now();
-        await Storage.saveTodoPlans();
-        this.renderDesktopTodo();
+
+        if (rowEl) {
+            rowEl.classList.toggle('done', nextDone);
+        }
+        const countEl = document.getElementById('desktop-todo-count');
+        if (countEl) {
+            const activeCount = (STATE.todoPlans || [])
+                .filter(plan => plan && plan.text && plan.cancelled !== true && plan.done !== true)
+                .length;
+            countEl.textContent = `${activeCount} 项待办`;
+        }
+
+        this.renderTodoPlans();
+        this.scheduleDesktopTodoRefresh();
+        await this.queueSaveTodoPlans();
     },
 
     clearDesktopAsyncStatus() {
@@ -7070,9 +7113,10 @@ const App = {
             });
         }
 
-        await Storage.saveTodoPlans();
+        await this.queueSaveTodoPlans();
         this.closeTodoPlanModal();
         this.renderTodoPlans();
+        this.renderDesktopTodo();
     },
 
     hasTodoTime(item) {
@@ -7096,10 +7140,50 @@ const App = {
         return (a.createdAt || 0) - (b.createdAt || 0);
     },
 
+    todoSaveQueue: Promise.resolve(),
+
+    queueSaveTodoPlans() {
+        // ★ 连续打勾/取消时串行排队落盘，既不阻塞原地 0ms 视觉反馈，又保证 IndexedDB 按最新内存顺序提交。
+        this.todoSaveQueue = this.todoSaveQueue
+            .then(() => Storage.saveTodoPlans())
+            .catch(error => console.warn('[TO DO] 保存计划状态失败:', error));
+        return this.todoSaveQueue;
+    },
+
+    clearTodoArchiveTimer() {
+        if (STATE.todoArchiveTimer) {
+            clearTimeout(STATE.todoArchiveTimer);
+            STATE.todoArchiveTimer = null;
+        }
+    },
+
+    scheduleTodoArchiveRender(delayMs = 420) {
+        // ★ 方案 A（原地即时打勾 + 微延迟归档）：
+        //   点击当下只原地切换打勾样式，等用户停手约 420ms 后再统一归档重排；
+        //   连续勾选多条或手误秒撤时，行位置稳在原地不乱跳，彻底杜绝顶替误触。
+        this.clearTodoArchiveTimer();
+        STATE.todoArchiveTimer = setTimeout(() => {
+            STATE.todoArchiveTimer = null;
+            this.renderTodoPlans();
+        }, delayMs);
+    },
+
+    isTodoGroupCollapsed(groupKey, fallback = false) {
+        const map = STATE.todoCollapsedGroups;
+        if (map && typeof map === 'object' && groupKey && Object.prototype.hasOwnProperty.call(map, groupKey)) {
+            return map[groupKey] === true;
+        }
+        return fallback === true;
+    },
+
     renderTodoPlans() {
+        this.clearTodoArchiveTimer();
         const list = document.getElementById('todo-plan-list');
         const empty = document.getElementById('todo-plan-empty');
         if (!list) return;
+
+        const scrollContainer = list.closest('.todo-page');
+        const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
 
         const todayKey = TodoContext.getTodayKey();
         const allPlans = (STATE.todoPlans || []).filter(item => item && item.text);
@@ -7116,14 +7200,20 @@ const App = {
             .filter(item => item.dateKey < todayKey && (item.done === true || item.cancelled === true))
             .sort((a, b) => b.dateKey.localeCompare(a.dateKey) || this.compareTodoPlans(a, b));
 
-        list.innerHTML = '';
         if (empty) empty.style.display = allPlans.length ? 'none' : 'block';
-        if (!allPlans.length) return;
+        if (!allPlans.length) {
+            list.replaceChildren();
+            return;
+        }
+
+        // ★ 先在 DocumentFragment 中一次性拼好整棵列表，再原子替换子节点并恢复滚动位置，避免清空瞬间高度塌陷导致视口跳动。
+        const fragment = document.createDocumentFragment();
 
         if (overduePlans.length) {
-            this.appendTodoGroup(list, '逾期未完成', overduePlans, {
+            this.appendTodoGroup(fragment, '逾期未完成', overduePlans, {
+                groupKey: 'overdue',
                 groupClass: 'todo-overdue-group',
-                collapsed: false,
+                collapsed: this.isTodoGroupCollapsed('overdue', false),
                 groupByDate: true
             });
         }
@@ -7134,25 +7224,34 @@ const App = {
             groups.get(item.dateKey).push(item);
         });
         groups.forEach((items, dateKey) => {
-            this.appendTodoGroup(list, TodoContext.formatDateLabel(dateKey), items, {
+            const groupKey = `date:${dateKey}`;
+            this.appendTodoGroup(fragment, TodoContext.formatDateLabel(dateKey), items, {
+                groupKey,
                 dateKey,
-                // ★ 未来计划也默认展开，方便一眼扫完整个后续安排；历史已完成仍在下面单独折叠。
-                collapsed: false
+                // ★ 未来计划默认展开，若用户本轮手动收起过则保持收起，不在打勾重排时突然弹开。
+                collapsed: this.isTodoGroupCollapsed(groupKey, false)
             });
         });
 
         if (historyDonePlans.length) {
-            this.appendTodoGroup(list, '历史已完成', historyDonePlans, {
+            this.appendTodoGroup(fragment, '历史已完成', historyDonePlans, {
+                groupKey: 'history',
                 groupClass: 'todo-history-group',
-                collapsed: true,
+                collapsed: this.isTodoGroupCollapsed('history', true),
                 groupByDate: true
             });
+        }
+
+        list.replaceChildren(fragment);
+        if (scrollContainer) {
+            scrollContainer.scrollTop = prevScrollTop;
         }
     },
 
     appendTodoGroup(list, title, items, options = {}) {
         const group = document.createElement('section');
         group.className = `todo-date-group${options.groupClass ? ` ${options.groupClass}` : ''}${options.collapsed ? ' collapsed' : ''}`;
+        if (options.groupKey) group.dataset.groupKey = options.groupKey;
         if (options.dateKey) group.dataset.dateKey = options.dateKey;
         group.innerHTML = `
             <button type="button" class="todo-date-group-title" data-action="toggle-group">
@@ -7202,7 +7301,7 @@ const App = {
         div.className = `todo-item${item.done ? ' done' : ''}${item.cancelled ? ' cancelled' : ''}`;
         div.dataset.id = item.id;
         div.innerHTML = `
-            <button type="button" class="todo-check-btn" data-action="toggle-todo" title="完成/取消完成"></button>
+            <button type="button" class="todo-check-btn" data-action="toggle-todo" title="完成/取消完成" aria-pressed="${item.done === true ? 'true' : 'false'}"></button>
             ${timeHtml}
             <div class="todo-item-text">${this.escapeHtml(item.text)}</div>
             <button type="button" class="todo-icon-btn" data-action="edit-todo" title="编辑">
@@ -7218,9 +7317,13 @@ const App = {
         return div;
     },
 
-    async handleTodoPlanAction(action, id, groupEl = null) {
+    async handleTodoPlanAction(action, id, groupEl = null, itemEl = null) {
         if (action === 'toggle-group' && groupEl) {
-            groupEl.classList.toggle('collapsed');
+            const nextCollapsed = groupEl.classList.toggle('collapsed');
+            if (groupEl.dataset.groupKey) {
+                STATE.todoCollapsedGroups = STATE.todoCollapsedGroups || {};
+                STATE.todoCollapsedGroups[groupEl.dataset.groupKey] = nextCollapsed;
+            }
             return;
         }
 
@@ -7231,21 +7334,35 @@ const App = {
             if (item.cancelled === true) return;
             item.done = !item.done;
             item.updatedAt = Date.now();
-            await Storage.saveTodoPlans();
-            this.renderTodoPlans();
+
+            // ★ 原地即时打勾：0ms 直接更新当前 DOM 节点的勾选样式，不等待 IndexedDB，也不立刻跳位置。
+            const targetItemEl = itemEl || document.querySelector(`#todo-plan-list .todo-item[data-id="${CSS.escape ? CSS.escape(id) : id}"]`);
+            if (targetItemEl) {
+                targetItemEl.classList.toggle('done', item.done);
+                const checkBtn = targetItemEl.querySelector('.todo-check-btn');
+                if (checkBtn) checkBtn.setAttribute('aria-pressed', item.done ? 'true' : 'false');
+            }
+
+            this.renderDesktopTodo();
+            this.scheduleTodoArchiveRender();
+            await this.queueSaveTodoPlans();
         } else if (action === 'edit-todo') {
             this.openTodoPlanModal(id);
         } else if (action === 'cancel-todo') {
+            this.clearTodoArchiveTimer();
             item.cancelled = item.cancelled !== true;
             if (item.cancelled) item.done = false;
             item.updatedAt = Date.now();
-            await Storage.saveTodoPlans();
+            await this.queueSaveTodoPlans();
             this.renderTodoPlans();
+            this.renderDesktopTodo();
         } else if (action === 'delete-todo') {
             if (!confirm('确定要删除这条计划吗？')) return;
+            this.clearTodoArchiveTimer();
             STATE.todoPlans = STATE.todoPlans.filter(x => x.id !== id);
-            await Storage.saveTodoPlans();
+            await this.queueSaveTodoPlans();
             this.renderTodoPlans();
+            this.renderDesktopTodo();
         }
     },
 
@@ -7279,9 +7396,10 @@ const App = {
         delete item.startTime;
         delete item.endTime;
         item.updatedAt = Date.now();
-        await Storage.saveTodoPlans();
+        await this.queueSaveTodoPlans();
         this.closeTodoTimeModal();
         this.renderTodoPlans();
+        this.renderDesktopTodo();
     },
 
     async saveTodoTimeFromModal() {
@@ -7318,9 +7436,10 @@ const App = {
         item.startTime = startTime;
         item.endTime = endTime;
         item.updatedAt = Date.now();
-        await Storage.saveTodoPlans();
+        await this.queueSaveTodoPlans();
         this.closeTodoTimeModal();
         this.renderTodoPlans();
+        this.renderDesktopTodo();
     },
 
     normalizeTodoTimeValue(value) {
@@ -17215,6 +17334,7 @@ const App = {
         });
 
         document.getElementById('desktop-todo-card')?.addEventListener('click', (event) => {
+            // ★ 只有点左侧小方框本身才触发打勾；点击文字或卡片空白处一律纯粹进入 TO DO 计划页。
             if (event.target.closest('input[type="checkbox"]')) return;
             safeSwitchView('todo-plan');
         });
@@ -17223,7 +17343,7 @@ const App = {
             const checkbox = event.target.closest('input[type="checkbox"][data-id]');
             if (!checkbox) return;
             event.stopPropagation();
-            this.toggleDesktopTodo(checkbox.dataset.id);
+            this.toggleDesktopTodo(checkbox.dataset.id, checkbox.checked === true, checkbox.closest('.desktop-todo-item'));
         });
 
         document.getElementById('desktop-recent-contacts')?.addEventListener('click', (event) => {
@@ -17700,7 +17820,7 @@ const App = {
             }
             const groupEl = actionEl.closest('.todo-date-group');
             const itemEl = actionEl.closest('.todo-item');
-            this.handleTodoPlanAction(actionEl.dataset.action, itemEl?.dataset.id, groupEl);
+            this.handleTodoPlanAction(actionEl.dataset.action, itemEl?.dataset.id, groupEl, itemEl);
         });
 
         document.getElementById('character-schedule-list')?.addEventListener('click', (event) => {
