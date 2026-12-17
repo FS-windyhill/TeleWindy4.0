@@ -601,13 +601,13 @@ const Storage = {
 
     /* ===================== 探索 TO DO / 倒数日 ===================== */
 
-    // 保存计划表列表
-    async saveTodoPlans() {
+    // ★ 保存计划表列表：默认直接保存 STATE.todoPlans；导入合并时支持传入候选列表并等待事务提交后再切换内存。
+    async saveTodoPlans(records = STATE.todoPlans, waitForCommit = false) {
         if (!CONFIG.TODO_PLANS_KEY) {
             console.error("CONFIG.TODO_PLANS_KEY 未定义！请检查配置。");
             return;
         }
-        await DB.set(CONFIG.TODO_PLANS_KEY, STATE.todoPlans);
+        await DB.set(CONFIG.TODO_PLANS_KEY, records, waitForCommit);
     },
 
     // 保存倒数日/正数日列表

@@ -17,8 +17,8 @@
     <!-- ★ KaTeX 的脚本、样式和字体随同一官方版本更新；版本参数让旧页面缓存及时失效。 -->
     <link rel="stylesheet" href="./vendor/katex/katex.min.css?v=0.19.1">
 
-    <!-- ★ 夕拾导入导出分组更新，版本参数避免 PWA 沿用旧样式。 -->
-    <link rel="stylesheet" href="./style.css?v=20261214-forum-parallel-load">
+    <!-- ★ TO DO 导入导出弹窗样式更新，版本参数避免 PWA 沿用旧样式。 -->
+    <link rel="stylesheet" href="./style.css?v=20261217-todo-transfer">
 </head>
 <body>
 
@@ -701,6 +701,10 @@
                     </svg>
                 </button>
                 <h1>TO DO 计划</h1>
+                <!-- ★ 右上角导入导出入口：沿用顶栏三点图标尺寸规则，ID 与弹窗类名保持独立。 -->
+                <button type="button" id="todo-transfer-open" class="header-icon-btn right" title="导入 / 导出 TO DO" aria-label="导入 / 导出 TO DO" aria-haspopup="dialog">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+                </button>
             </header>
 
             <main class="todo-page">
@@ -1888,6 +1892,63 @@
             </div>
         </div>
         <!-- ★★★★★ TODO 计划：时段选择弹窗 END ★★★★★ -->
+
+        <!-- ★★★★★ TODO 计划：导入导出与按日期导出双层弹窗 START ★★★★★ -->
+        <!-- ★ 第一层：JSON 导入导出主面板；视觉对齐夕拾，使用独立 todo-transfer-* 类名避免样式耦合。 -->
+        <div id="modal-todo-transfer" class="modal-overlay todo-transfer-bg hidden">
+            <div class="todo-transfer-panel" role="dialog" aria-modal="true" aria-labelledby="todo-transfer-title" aria-describedby="todo-transfer-status">
+                <div class="todo-transfer-header">
+                    <h3 id="todo-transfer-title">导入 / 导出 TO DO</h3>
+                    <button type="button" id="todo-transfer-close" class="todo-transfer-close" title="关闭" aria-label="关闭导入导出 TO DO">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                </div>
+                <div class="todo-transfer-body">
+                    <p id="todo-transfer-status" class="todo-transfer-hint" role="status"></p>
+                    <section class="todo-transfer-card" aria-label="TO DO JSON 导入导出">
+                        <div class="todo-transfer-option">
+                            <button type="button" id="todo-export-open-dates" class="todo-transfer-btn" aria-describedby="todo-export-json-hint" aria-haspopup="dialog">导出成 JSON</button>
+                            <p id="todo-export-json-hint" class="todo-transfer-hint">点击后选择要导出的日期（支持多选与全选），完整保留计划内容、时段及完成 / 取消状态。</p>
+                        </div>
+                        <div class="todo-transfer-option">
+                            <button type="button" id="todo-import-json" class="todo-transfer-btn" aria-describedby="todo-import-json-hint">从 JSON 导入</button>
+                            <p id="todo-import-json-hint" class="todo-transfer-hint">直接合并追加到本地计划，不清空其他日期；同一天已有相同 ID 或相同“内容 + 时段”的计划自动去重跳过，无效记录会跳过并提示。</p>
+                            <input type="file" id="todo-import-json-file" accept=".json,application/json" hidden>
+                        </div>
+                    </section>
+                    <p id="todo-import-report" class="todo-transfer-hint todo-transfer-report" role="status" aria-live="polite"></p>
+                </div>
+            </div>
+        </div>
+
+        <!-- ★ 第二层：点击“导出成 JSON”后叠在主面板之上的日期多选弹框；复选框直接挂载全局 .checkbox-item 主题色样式。 -->
+        <div id="modal-todo-export-dates" class="modal-overlay todo-export-dates-bg hidden">
+            <div class="todo-transfer-panel todo-export-dates-panel" role="dialog" aria-modal="true" aria-labelledby="todo-export-dates-title" aria-describedby="todo-export-selection-status">
+                <div class="todo-transfer-header">
+                    <h3 id="todo-export-dates-title">选择导出日期</h3>
+                    <button type="button" id="todo-export-dates-close" class="todo-transfer-close" title="关闭" aria-label="关闭选择导出日期">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                </div>
+                <div class="todo-transfer-body todo-export-dates-body">
+                    <div class="todo-transfer-card todo-export-select-all-card">
+                        <label class="checkbox-item todo-export-select-all">
+                            <input type="checkbox" id="todo-export-select-all-input">
+                            <span class="char-name" id="todo-export-select-all-label">全选所有日期</span>
+                        </label>
+                        <p id="todo-export-selection-status" class="todo-transfer-hint todo-export-selection-status" role="status" aria-live="polite"></p>
+                    </div>
+                    <div class="todo-transfer-card todo-export-date-list-card">
+                        <div id="todo-export-date-list" class="todo-export-date-list" role="group" aria-label="可导出的日期列表"></div>
+                    </div>
+                    <div class="todo-export-actions">
+                        <button type="button" id="todo-export-dates-cancel" class="todo-transfer-btn todo-transfer-btn-secondary">取消</button>
+                        <button type="button" id="todo-export-dates-confirm" class="todo-transfer-btn" disabled>导出选中日期</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <!-- ★★★★★ TODO 计划：导入导出与按日期导出双层弹窗 END ★★★★★ -->
 
         <div id="modal-countdown" class="modal-overlay todo-modal-bg hidden">
             <div class="todo-edit-box glass-panel">
@@ -3628,7 +3689,7 @@
     <!-- ★ 两种聊天共用三张图片上限、预览与原图清理。 -->
     <script src="./js/chat-images.js?v=20261214-image-compression"></script>
     <script src="./js/chat-bubbles.js?v=20261210-image-bubbles-2"></script>
-    <script src="./js/storage.js?v=20261214-forum-activity"></script>
+    <script src="./js/storage.js?v=20261217-todo-transfer"></script>
     <!-- ★ 存储统计只在打开管理页时读取旧数据，不改变 IndexedDB 格式。 -->
     <script src="./js/storage-space.js?v=20261213-forum-1"></script>
     <!-- ★ 前台时长独立采样，统计页读取每日总量；版本参数避免旧 PWA 沿用旧脚本。 -->
@@ -3647,6 +3708,8 @@
     <!-- ★ 世界感知这次扩展了天气适配器，带版本参数避免旧静态缓存继续拿到单天气源脚本。 -->
     <script src="./js/world-sense.js?v=20260829"></script>
     <script src="./js/todo-countdown-context.js"></script>
+    <!-- ★ TO DO 导入导出独立管理双层弹窗、按日期多选导出与合并去重导入。 -->
+    <script src="./js/todo-transfer.js?v=20261217-todo-transfer"></script>
     <script src="./js/character-schedule.js"></script>
     <script src="./js/character-memory.js?v=20261127-memory-thought-cleanup-1"></script>
     <!-- ★ 印象服务先加载定义，运行时复用 App 的角色记忆 API 预设与存储。 -->

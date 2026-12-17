@@ -11594,6 +11594,277 @@ body.dark-mode .todo-editor-textarea {
         font-size: 0.9rem;
     }
 }
+/* ★ TO DO 导入导出与按日期导出双层弹窗：视觉对齐夕拾，使用独立类名防止业务样式耦合。 */
+.modal-overlay.todo-export-dates-bg {
+    z-index: 10001;
+}
+
+.todo-transfer-panel {
+    width: 90%;
+    max-width: 600px;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    animation: modalPop 0.3s ease-out;
+}
+
+/* ★ 标题两侧预留对称留白，关闭按钮绝对定位靠右，保证标题严格居中。 */
+.todo-transfer-header {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding: 0 40px;
+    margin-bottom: 12px;
+    flex-shrink: 0;
+}
+
+.todo-transfer-header > h3 {
+    margin: 0;
+    color: #fff;
+    text-align: center;
+}
+
+.todo-transfer-close {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #fff;
+    cursor: pointer;
+}
+
+.todo-transfer-close svg {
+    display: block;
+    width: 20px;
+    height: 20px;
+}
+
+.todo-transfer-close:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.todo-transfer-body {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 15px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.92);
+    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.05);
+}
+
+.todo-transfer-card {
+    padding: 15px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.6);
+    color: #444;
+}
+
+.todo-transfer-card + .todo-transfer-card {
+    margin-top: 12px;
+}
+
+.todo-transfer-option + .todo-transfer-option {
+    margin-top: 20px;
+}
+
+.todo-transfer-card .todo-transfer-option:last-child > .todo-transfer-hint {
+    margin-bottom: 0;
+}
+
+.todo-transfer-hint {
+    margin: 5px 0 9px;
+    color: #858585;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+#todo-transfer-status {
+    margin: 0 0 16px;
+}
+
+.todo-transfer-report {
+    white-space: pre-wrap;
+    max-height: 180px;
+    overflow-y: auto;
+    margin: 14px 0 0;
+}
+
+.todo-transfer-report:empty {
+    display: none;
+}
+
+.todo-transfer-btn {
+    width: 100%;
+    padding: 10px 20px;
+    border-radius: 8px;
+    font: inherit;
+    font-size: 0.9rem;
+    cursor: pointer;
+    border: 0.7px solid var(--primary-btn-text);
+    background: var(--btn-color);
+    color: var(--primary-btn-text);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+
+.todo-transfer-btn.todo-transfer-btn-secondary {
+    color: #555;
+    border-color: var(--btn-border-color);
+}
+
+.todo-transfer-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.todo-transfer-btn:focus-visible,
+.todo-transfer-close:focus-visible {
+    outline: 2px solid var(--primary-btn-text);
+    outline-offset: 3px;
+}
+
+/* ★ 日期多选弹框：全选区与底部按钮固定可见，中间日期列表独立滚动，天数多时也不必滚到底才能点导出。 */
+.todo-export-dates-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.todo-transfer-panel .checkbox-item {
+    margin: 0;
+    font-weight: normal;
+}
+
+.todo-transfer-panel .checkbox-item input {
+    padding: 0;
+}
+
+.todo-export-select-all-card {
+    flex-shrink: 0;
+    padding: 12px 15px;
+}
+
+.todo-export-select-all {
+    min-height: 28px;
+}
+
+.todo-export-selection-status {
+    margin: 8px 0 0;
+}
+
+.todo-export-date-list-card {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 12px;
+}
+
+.todo-export-date-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: min(46vh, 340px);
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.todo-export-date-row {
+    min-height: 40px;
+    padding: 8px 12px;
+    box-sizing: border-box;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.04);
+    border: 1px solid transparent;
+    transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.todo-export-date-row:hover {
+    background: rgba(0, 0, 0, 0.065);
+}
+
+.todo-export-date-row:has(input:checked) {
+    background: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.12);
+    border-color: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.28);
+}
+
+.todo-export-date-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.todo-export-date-count {
+    flex-shrink: 0;
+    margin-left: 10px;
+    font-size: 0.78rem;
+    color: #858585;
+}
+
+.todo-export-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 15px;
+    flex-shrink: 0;
+}
+
+.todo-export-actions .todo-transfer-btn {
+    flex: 1;
+    padding: 10px 12px;
+}
+
+body.dark-mode .modal-overlay.todo-transfer-bg,
+body.dark-mode .modal-overlay.todo-export-dates-bg {
+    background: rgba(0, 0, 0, 0.25);
+}
+
+body.dark-mode .todo-transfer-body {
+    background: rgba(20, 20, 20, 0.92);
+}
+
+body.dark-mode .todo-transfer-card {
+    color: #e0e0e0;
+    background: rgba(60, 60, 60, 0.58);
+}
+
+body.dark-mode .todo-transfer-btn {
+    background: var(--btn-color);
+    color: #ffffff;
+    border: 0.7px solid #a9a9a9;
+}
+
+body.dark-mode .todo-transfer-btn.todo-transfer-btn-secondary {
+    color: #cfcfcf;
+    border-color: rgba(255, 255, 255, 0.28);
+}
+
+body.dark-mode .todo-export-date-row {
+    background: rgba(255, 255, 255, 0.06);
+}
+
+body.dark-mode .todo-export-date-row:hover {
+    background: rgba(255, 255, 255, 0.1);
+}
+
+body.dark-mode .todo-export-date-row:has(input:checked) {
+    background: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.22);
+    border-color: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.42);
+}
+
+body.dark-mode .todo-export-date-count {
+    color: #a8a8a8;
+}
+
 /* ★★★★★ 探索 TO DO / 倒数日 END ★★★★★ */
 
 
