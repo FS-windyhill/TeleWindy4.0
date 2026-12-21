@@ -269,14 +269,27 @@ const ProactiveMessages = {
         };
         const selectedName = String(this.settings().apiPresetName || '__character__');
         let preset = null;
+        let fellBackFromCarbon = false;
         if (selectedName === '__character__' && contact?.linkedPresetName) {
-            preset = (STATE.settings.API_PRESETS || []).find(item => item?.name === contact.linkedPresetName);
+            if (contact.linkedPresetName === '__carbon_llm__') {
+                fellBackFromCarbon = true;
+            } else {
+                preset = (STATE.settings.API_PRESETS || []).find(item => item?.name === contact.linkedPresetName);
+            }
         } else if (selectedName !== '__character__' && selectedName !== '__global__') {
             preset = (STATE.settings.API_PRESETS || []).find(item => item?.name === selectedName);
             // ★ 专属预设被删除或改名时回退旧版角色模型，不把请求悄悄发给数组里的另一个预设。
             if (!preset && contact?.linkedPresetName) {
-                preset = (STATE.settings.API_PRESETS || []).find(item => item?.name === contact.linkedPresetName);
+                if (contact.linkedPresetName === '__carbon_llm__') {
+                    fellBackFromCarbon = true;
+                } else {
+                    preset = (STATE.settings.API_PRESETS || []).find(item => item?.name === contact.linkedPresetName);
+                }
             }
+        }
+        // ★ 碳基大模型仅在线上单聊生效；主动消息回退全局默认模型时用 Toast 轻提示用户。
+        if (fellBackFromCarbon && typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+            Toast.show('碳基大模型仅在线上单聊生效\n主动消息已自动使用全局默认模型', { icon: 'triangle-exclamation-point', duration: 2400 });
         }
         if (preset) {
             settings.API_URL = preset.url || settings.API_URL;

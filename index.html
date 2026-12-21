@@ -2240,6 +2240,19 @@
                 <!-- ★★★ 1. 把预览容器放在 footer 标签内部的第一行 ★★★ -->
                 <div id="image-preview-container" aria-label="待发送图片，最多三张"></div>
 
+                <!-- ★ 碳基大模型：半透明身份切换栏，悬浮在输入框正上方；点击头像切换发言身份 -->
+                <div id="carbon-speaker-bar" class="carbon-speaker-bar hidden" role="group" aria-label="碳基大模型发言身份切换">
+                    <button type="button" id="carbon-speaker-char" class="carbon-speaker-btn" data-speaker="assistant" aria-pressed="false" title="以角色身份发言">
+                        <img id="carbon-speaker-char-avatar" class="carbon-speaker-avatar" src="./assets/images/char.jpg" alt="角色头像">
+                        <span id="carbon-speaker-char-name" class="carbon-speaker-name">角色</span>
+                    </button>
+                    <span class="carbon-speaker-divider" aria-hidden="true">⇄</span>
+                    <button type="button" id="carbon-speaker-user" class="carbon-speaker-btn is-active" data-speaker="user" aria-pressed="true" title="以我的身份发言">
+                        <img id="carbon-speaker-user-avatar" class="carbon-speaker-avatar" src="./assets/images/user.jpg" alt="我的头像">
+                        <span class="carbon-speaker-name">我</span>
+                    </button>
+                </div>
+
                 <!-- 2. 隐藏的文件输入框 -->
                 <input type="file" id="image-upload-input" accept="image/*" multiple style="display: none;">
 
@@ -2440,13 +2453,23 @@
                     </details>
                 </div>
 
-                <!-- 角色专属模型选择 -->
+                <!-- 角色专属模型选择（自定义下拉框，支持「碳基大模型」两行副标题展示） -->
                 <div class="input-group">
                     <label>对话模型 (来自设置-API预设)</label>
-                    <select id="edit-char-preset" class="setting-input">
+                    <select id="edit-char-preset" class="setting-input" aria-hidden="true" tabindex="-1" style="display:none;">
                         <option value="">-- 跟随全局默认设置 --</option>
                     </select>
-                    <p class="input-hint">
+                    <div id="edit-char-preset-custom" class="custom-preset-select">
+                        <button type="button" id="edit-char-preset-trigger" class="custom-preset-trigger setting-input" aria-haspopup="listbox" aria-expanded="false">
+                            <span class="custom-preset-trigger-text">
+                                <span class="custom-preset-main">-- 跟随全局默认设置 --</span>
+                                <span class="custom-preset-sub" style="display:none;"></span>
+                            </span>
+                            <span class="custom-preset-arrow" aria-hidden="true">▾</span>
+                        </button>
+                        <div id="edit-char-preset-menu" class="custom-preset-menu hidden" role="listbox" aria-label="对话模型选择"></div>
+                    </div>
+                    <p id="edit-char-preset-hint" class="input-hint">
                         选择后，该角色将使用此模型聊天。
                     </p>
                 </div>

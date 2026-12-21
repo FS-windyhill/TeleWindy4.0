@@ -211,6 +211,10 @@ const PhoneCall = {
     // ================ 页面和会话生命周期 ================
     open(contact) {
         if (this.session || STATE.chatRequestActive || STATE.typingContactId) { Toast.show('请先结束当前通话或等待回复完成'); return; }
+        // ★ 通话未单独绑定模型预设（即跟随角色当前对话模型）且角色处于碳基大模型时，进入通话页立即提示已回退全局默认模型。
+        if (!contact?.phonePresetName && typeof App !== 'undefined' && App.isCarbonLlmContact?.(contact)) {
+            Toast.show('碳基大模型仅在线上单聊生效\n本次通话将使用全局默认模型', { icon: 'triangle-exclamation-point', duration: 2400 });
+        }
         globalThis.ChatVoiceInput?.cancel();
         this.stopPreview();
         const source = contact.chatMode === 'offline' ? contact.offlineHistory : contact.history;

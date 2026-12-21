@@ -152,6 +152,22 @@ const UsageStats = {
             });
         }
         if(this.visible()) await this.render(); }).catch(console.warn); },
+    // ★ 纯识图后台任务（如碳基大模型发图）没有主对话行，单独按 jobId 幂等记录一笔 Worker 识图账单。
+    recordVisionOnlyJob(job) {
+        if (!job?.jobId || !job?.vision_usage) return;
+        const date = this.date();
+        this.queue = this.queue.then(async () => {
+            const vision = job.vision_usage;
+            const visionUsage = this.usage(vision.usage);
+            await DB.set(`${this.entryKey}${date}:job:${job.jobId}:vision`, {
+                site: vision.site, model: vision.model, status: 'done', purpose: 'Worker 识图',
+                chat: false, reroll: false, input: visionUsage?.input ?? null,
+                output: visionUsage?.output ?? null, cached: visionUsage?.cached ?? null,
+                cacheWrite: visionUsage?.cacheWrite ?? 0
+            });
+            if (this.visible()) await this.render();
+        }).catch(console.warn);
+    },
     esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); },
     groups(data) {
         const groups = new Map();

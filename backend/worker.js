@@ -750,6 +750,81 @@ async function createJob(request, env, proactiveReplacement = null) {
 
   const payload = await request.json();
   const authMode = sanitizeAuthMode(payload.auth_mode);
+  const visionOnly = payload.vision_only === true;
+
+  // ★ 碳基大模型等纯识图后台任务：只校验并排队 vision 载荷，不要求对话主模型与聊天 messages。
+  if (visionOnly) {
+    let vision;
+    try {
+      vision = sanitizeVisionPayload(payload.vision, authMode);
+    } catch (error) {
+      return json({ error: error?.message || "invalid_vision_payload" }, 400, request, env);
+    }
+    if (!vision) return json({ error: "vision_payload_missing" }, 400, request, env);
+    if (!vision.url) return json({ error: "vision_url_missing" }, 400, request, env);
+    if (!vision.model) return json({ error: "vision_model_missing" }, 400, request, env);
+    const visionUpstream = resolveUpstream(vision.url, vision.key, vision.authMode, env);
+    if (!visionUpstream.ok) {
+      return json({
+        error: visionUpstream.error || "vision_upstream_not_configured",
+        provider: visionUpstream.providerId || null
+      }, 400, request, env);
+    }
+
+    const ttlSeconds = sanitizeTtlSeconds(payload.ttl_hours);
+    const jobId = crypto.randomUUID();
+    const createEvent = buildJobEvent("job_create", {
+      visionOnly: true,
+      authMode: vision.authMode,
+      model: vision.model,
+      ttlSeconds,
+      contentLength
+    });
+    await initJobState(jobId, env, {
+      status: "running",
+      agent_status: "disabled",
+      agent_actions: [],
+      agent_prompt: "",
+      agent_error: "",
+      createdAt: Date.now(),
+      ttlSeconds,
+      events: [createEvent]
+    });
+
+    const jobPayload = {
+      visionOnly: true,
+      upstream: null,
+      messages: [],
+      model: vision.model,
+      vision,
+      ttlSeconds
+    };
+    const payloadTtlSeconds = getPayloadTtlSeconds(ttlSeconds);
+    await env.CHAT_JOBS.put(payloadKey(jobId), JSON.stringify(jobPayload), {
+      expirationTtl: payloadTtlSeconds
+    });
+    await appendJobEvent(jobId, env, "job_payload_store", { payloadTtlSeconds }, ttlSeconds);
+
+    try {
+      if (!env.CHAT_JOB_QUEUE || typeof env.CHAT_JOB_QUEUE.send !== "function") {
+        throw new Error("chat_job_queue_missing");
+      }
+      await env.CHAT_JOB_QUEUE.send({ jobId });
+      await appendJobEvent(jobId, env, "job_enqueue", { visionOnly: true }, ttlSeconds);
+    } catch (error) {
+      const errorMessage = error?.message || String(error);
+      await buildJobWithEvent(jobId, env, {
+        status: "failed",
+        error: "job_queue_send_error",
+        finishedAt: Date.now()
+      }, "job_queue_send_error", { error: sanitizeLogText(errorMessage) });
+      await deleteJobPayload(jobId, env, ttlSeconds);
+      return json({ error: "job_queue_send_error" }, 500, request, env);
+    }
+
+    return json({ job_id: jobId, status: "running" }, 202, request, env);
+  }
+
   const upstream = resolveUpstream(payload.api_url, payload.api_key, authMode, env);
   if (!upstream.ok) {
     console.warn("job_upstream_not_configured", {
@@ -969,6 +1044,34 @@ async function consumeQueuedJob(message, env) {
 
 async function runJob(jobId, body, env) {
   try {
+    // ★ 纯识图后台任务（碳基大模型发图）：只跑独立识图并写回结果，不调用对话主模型。
+    //   若上游识图失败触发了兜底文案（isFallback），标为 failed，避免把面向对话模型的系统提示词误存入气泡描述。
+    if (body.visionOnly) {
+      await appendJobEvent(jobId, env, "job_run_start", {
+        visionOnly: true,
+        model: body.vision?.model || "",
+        authMode: body.vision?.authMode || "",
+        ttlSeconds: body.ttlSeconds
+      }, body.ttlSeconds);
+      const visionResult = await analyzeVisionImage(body.vision, env, jobId, body.ttlSeconds);
+      if (visionResult.isFallback || !visionResult.description) {
+        await buildJobWithEvent(jobId, env, {
+          status: "failed",
+          error: "vision_analyze_failed",
+          finishedAt: Date.now()
+        }, "job_run_error", { visionOnly: true, error: "vision_analyze_failed" });
+        return;
+      }
+      await buildJobWithEvent(jobId, env, {
+        status: "done",
+        result: "",
+        image_description: visionResult.description,
+        vision_usage: visionResult.usage || null,
+        finishedAt: Date.now()
+      }, "job_done", { visionOnly: true });
+      return;
+    }
+
     if (body.upstream.authMode === "server_secret") {
       // ★ 旧版队列可能还带 url 和 apiKey；统一从同一个已选槽位读取当前配置。
       const provider = buildProviderConfigs(env).find(item => item.id === body.upstream.id);
@@ -1286,7 +1389,7 @@ async function analyzeVisionImage(vision, env, jobId, ttlSeconds) {
         authMode: vision.authMode || ""
       }, ttlSeconds);
     }
-    return { description: visionFallbackDescription(), usage: null };
+    return { description: visionFallbackDescription(), usage: null, isFallback: true };
   }
 }
 

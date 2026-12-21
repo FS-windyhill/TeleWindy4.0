@@ -68,9 +68,10 @@ const HistoryVisibility = {
         // ★ 每张图单独过滤：隐藏第二张不能泄漏它的描述，也不能把它的原图带回请求。
         const visibleImages = ChatBubbles.visibleImages(msg);
         if (includeImageDescription) {
+            const imageSenderText = msg.role === 'assistant' ? '你' : '对方';
             for (const part of visibleImages) {
                 if (!part.description) continue;
-                const imageText = `[System Info: 对方发送了一张图片，图片内容描述: ${part.description}]`;
+                const imageText = `[System Info: ${imageSenderText}发送了一张图片，图片内容描述: ${part.description}]`;
                 content = content ? `${content}\n\n${imageText}` : imageText;
             }
         }

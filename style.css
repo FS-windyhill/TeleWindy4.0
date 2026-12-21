@@ -13181,6 +13181,13 @@ body.dark-mode .gist-tutorial-box {
     height: 0.8rem;
     flex: 0 0 0.8rem;
 }
+
+/* ★ 含显式换行符（\n）的多行 Toast：保留单行 Toast 的紧凑 nowrap，多行时自动按 \n 断行并放大行高。 */
+.toast-item.is-multiline {
+    white-space: pre-line;
+    line-height: 1.45;
+    text-align: center;
+}
 /* ★ 弹窗报错可能需要换行，图标仍与首行提示对齐。 */
 .forum-dialog > .toast-stack {
     position: absolute;
@@ -15377,3 +15384,243 @@ body.dark-mode .forum-settings-fold-header { color: #b0b0b0; }
 .forum-avatar-option input:checked + img { outline: 3px solid var(--forum-accent); outline-offset: 1px; }
 .forum-avatar-option input:focus-visible + img { outline: 3px solid var(--select-ring); }
 /* ★★★★★ 兴趣论坛 END ★★★★★ */
+
+/* ★★★★★ 碳基大模型：自定义对话模型下拉框 & 半透明身份切换栏 START ★★★★★ */
+.custom-preset-select {
+    position: relative;
+    width: 100%;
+}
+
+.custom-preset-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+    background: #fff;
+    color: inherit;
+    font: inherit;
+    line-height: 1.35;
+}
+
+.custom-preset-trigger-text {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+}
+
+.custom-preset-main {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.custom-preset-sub {
+    display: block;
+    font-size: 0.78rem;
+    opacity: 0.72;
+    line-height: 1.25;
+}
+
+.custom-preset-arrow {
+    flex-shrink: 0;
+    font-size: 0.85rem;
+    opacity: 0.65;
+    transition: transform 0.18s ease;
+}
+
+.custom-preset-select.is-open .custom-preset-arrow {
+    transform: rotate(180deg);
+}
+
+.custom-preset-menu {
+    margin-top: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    background: rgba(255, 255, 255, 0.96);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.custom-preset-menu.hidden {
+    display: none;
+}
+
+.custom-preset-option {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    padding: 8px 10px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: #222;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    transition: background-color 0.15s ease;
+}
+
+.custom-preset-option:hover {
+    background: rgba(0, 0, 0, 0.05);
+}
+
+.custom-preset-option.is-selected {
+    /* ★ 日间模式：直接使用 0.5 透明度的主题色 */
+    background: hsl(var(--theme-color-h) var(--theme-color-s) var(--theme-color-l) / 0.5);
+    font-weight: 600;
+}
+
+.custom-preset-option-main {
+    font-size: 0.92rem;
+    line-height: 1.35;
+}
+
+.custom-preset-option-sub {
+    font-size: 0.76rem;
+    font-weight: 400;
+    opacity: 0.72;
+    line-height: 1.3;
+}
+
+body.dark-mode .custom-preset-trigger {
+    background: rgba(44, 44, 48, 0.92);
+    color: #f0f0f5;
+}
+
+body.dark-mode .custom-preset-menu {
+    background: rgba(34, 34, 38, 0.96);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+body.dark-mode .custom-preset-option {
+    color: #ececf2;
+}
+
+body.dark-mode .custom-preset-option:hover {
+    background: rgba(255, 255, 255, 0.08);
+}
+
+body.dark-mode .custom-preset-option.is-selected {
+    /* ★ 夜间模式：主题色明度 × 1.2（上限 100%），叠加 0.6 透明度 */
+    background: hsl(var(--theme-color-h) var(--theme-color-s) min(calc(var(--theme-color-l) * 1.2), 100%) / 0.6);
+}
+
+/* ★ 悬浮在 #task-input 上方的半透明身份切换栏（仅碳基大模型单聊显示） */
+.carbon-speaker-bar {
+    position: absolute;
+    bottom: 100%;
+    left: 10px;
+    right: 10px;
+    margin-bottom: 8px;
+    height: 46px;
+    padding: 4px 10px;
+    box-sizing: border-box;
+    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.64);
+    border: 1px solid rgba(255, 255, 255, 0.62);
+    backdrop-filter: blur(16px) saturate(160%);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+    z-index: 95;
+}
+
+.carbon-speaker-bar.hidden {
+    display: none;
+}
+
+.carbon-speaker-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 44%;
+    padding: 3px 10px 3px 4px;
+    border-radius: 999px;
+    border: 1.5px solid transparent;
+    background: rgba(255, 255, 255, 0.36);
+    color: #333;
+    font-size: 0.82rem;
+    cursor: pointer;
+    opacity: 0.6;
+    transition: opacity 0.16s ease, transform 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.carbon-speaker-btn:hover {
+    opacity: 0.88;
+}
+
+.carbon-speaker-btn.is-active {
+    opacity: 1;
+    border-color: var(--primary-btn-text, #517470);
+    background: rgba(255, 255, 255, 0.88);
+    font-weight: 600;
+    transform: translateY(-0.5px);
+}
+
+.carbon-speaker-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+}
+
+.carbon-speaker-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.carbon-speaker-divider {
+    font-size: 0.82rem;
+    opacity: 0.45;
+    user-select: none;
+    flex-shrink: 0;
+}
+
+body.dark-mode .carbon-speaker-bar {
+    background: rgba(35, 35, 38, 0.72);
+    border-color: rgba(235, 235, 235, 0.22);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+body.dark-mode .carbon-speaker-btn {
+    background: rgba(255, 255, 255, 0.08);
+    color: #e6e6ee;
+}
+
+body.dark-mode .carbon-speaker-btn.is-active {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: var(--primary-btn-text, #8fc0ba);
+    color: #fff;
+}
+
+/* ★ 碳基大模型激活时，待发送图片预览浮在身份切换栏上方，不与切换栏重叠 */
+.app-footer.carbon-llm-active #image-preview-container {
+    bottom: calc(100% + 54px);
+}
+
+/* ★ 留出底部内边距，防止悬浮的身份切换栏遮挡最新一条消息气泡 */
+#view-chat.carbon-llm-active #chat-messages {
+    padding-bottom: 66px;
+}
+/* ★★★★★ 碳基大模型 END ★★★★★ */

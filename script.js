@@ -2294,6 +2294,65 @@ const API = {
 
     // ★★★ 新增：视觉分析专用函数 ★★★
     // 这是一个独立的请求，不使用 chat 函数的配置，而是使用视觉专属配置
+    // ★ 碳基大模型发图走 /jobs 纯识图后台任务（只发图、不调对话主模型、建持久化 jobId，切后台回来自动 polling 回填）。
+    async createVisionOnlyJob(images, visionSettings, backendSettings = STATE.settings) {
+        const backendUrl = String(backendSettings?.ASYNC_BACKEND_URL || '').trim().replace(/\/+$/, '');
+        const token = String(backendSettings?.ASYNC_BACKEND_TOKEN || '').trim();
+        if (!backendUrl || !token) throw new Error('async_backend_not_configured');
+
+        const authMode = backendSettings?.ASYNC_BACKEND_KEY_MODE === 'server_secret' ? 'server_secret' : 'client_key';
+        const imageList = ChatImages.list(images);
+        if (!imageList.length) return null;
+
+        const payload = {
+            vision_only: true,
+            auth_mode: authMode,
+            ttl_hours: backendSettings?.ASYNC_BACKEND_TTL_HOURS || CONFIG.DEFAULT.ASYNC_BACKEND_TTL_HOURS || 24,
+            vision: {
+                image: imageList.length === 1 ? imageList[0] : imageList,
+                image_keys: Array.isArray(visionSettings?.imageKeys) ? visionSettings.imageKeys : [],
+                url: visionSettings?.url || '',
+                api_type: visionSettings?.apiType || 'auto',
+                key: authMode === 'server_secret' ? '' : (visionSettings?.key || ''),
+                model: visionSettings?.model || '',
+                prompt: visionSettings?.prompt || '描述这张图片',
+                auth_mode: authMode
+            }
+        };
+
+        const payloadText = JSON.stringify(payload);
+        if (typeof Blob !== 'undefined' && new Blob([payloadText]).size > 20 * 1024 * 1024) {
+            throw new Error('Async backend error 413: request_too_large');
+        }
+
+        const response = await fetch(`${backendUrl}/jobs`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+            },
+            body: payloadText
+        });
+
+        let data = null;
+        try { data = await response.json(); } catch {}
+        if (!response.ok || !data?.job_id) {
+            const code = String(data?.error || '');
+            const err = new Error(code || `Worker vision job error ${response.status}`);
+            err.status = response.status;
+            // ★ 旧版 Worker 不认识 vision_only 时会返回缺少对话 api_url/messages 的 400，提示用户重新部署后端。
+            if (response.status === 400 && /messages_required|upstream_provider_url_missing|upstream_provider_not_configured/i.test(code)) {
+                err.code = 'worker_vision_only_not_deployed';
+            }
+            throw err;
+        }
+        return {
+            jobId: data.job_id,
+            backendUrl,
+            token
+        };
+    },
+
     async analyzeImage(base64Image, visionSettings) {
         // ★ 逐图识别并携带稳定 key；一张失败不会挪动后续描述，停止信号仍传入每次请求。
         if (Array.isArray(base64Image)) {
@@ -2378,7 +2437,7 @@ const Toast = {
         if (!stack) return;
 
         const toast = document.createElement('div');
-        toast.className = 'toast-item';
+        toast.className = item.message.includes('\n') ? 'toast-item is-multiline' : 'toast-item';
 
         // SVG 使用固定模板，不接收外部内容；主动消息可复用同一 Toast，并按结果切换图标。
         const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2458,6 +2517,13 @@ const UI = {
         input: document.getElementById('task-input'),
         sendBtn: document.getElementById('send-button'),
         rerollBtn: document.getElementById('reroll-footer-btn'),
+        // ★ 碳基大模型：输入框上方的半透明发言身份切换栏 DOM
+        carbonSpeakerBar: document.getElementById('carbon-speaker-bar'),
+        carbonSpeakerChar: document.getElementById('carbon-speaker-char'),
+        carbonSpeakerCharAvatar: document.getElementById('carbon-speaker-char-avatar'),
+        carbonSpeakerCharName: document.getElementById('carbon-speaker-char-name'),
+        carbonSpeakerUser: document.getElementById('carbon-speaker-user'),
+        carbonSpeakerUserAvatar: document.getElementById('carbon-speaker-user-avatar'),
 
         // ★★★ 线下见面模式 DOM ★★★
         viewOfflineChat: document.getElementById('view-offline-chat'),
@@ -3987,7 +4053,7 @@ const UI = {
                     if (historyKey === 'history' && !(contact.history || []).some(msg => msg.rerollJobId === job.jobId)) {
                         ids.add(job.context.messageId);
                     }
-                } else if ((job.chatHistoryKey || 'history') === historyKey) {
+                } else if (!job.context?.scope && (job.chatHistoryKey || 'history') === historyKey) {
                     (job.rerollMessageIds || []).forEach(id => ids.add(id));
                 }
             }
@@ -4694,6 +4760,14 @@ const UI = {
 
     updateRerollState(contact, isLoading = this.els.sendBtn?.disabled || this.els.sendBtn?.dataset.action === 'stop-wait') {
         if (!this.els.rerollBtn) return;
+        // ★ 碳基大模型模式下没有 AI 生成链路，底栏重新生成按钮保持置灰不可点。
+        if (typeof App !== 'undefined' && App.isCarbonLlmContact?.(contact)) {
+            this.els.rerollBtn.style.opacity = '0.35';
+            this.els.rerollBtn.disabled = true;
+            this.els.rerollBtn.title = '碳基大模型模式无需重新生成';
+            return;
+        }
+        this.els.rerollBtn.title = '重新生成';
         // ★ 首条消息停止后还没有 AI 回复，也要能直接重试这条用户消息。
         const canReroll = contact.history.some(m => {
             const isTransientError = m.isTransientError === true
@@ -4702,6 +4776,49 @@ const UI = {
         });
         this.els.rerollBtn.style.opacity = canReroll && !isLoading ? '1' : '0.5';
         this.els.rerollBtn.disabled = !canReroll || !!isLoading;
+    },
+
+    // ★ 同步碳基大模型半透明身份切换栏、输入框提示、发图预览叠放与 Reroll 置灰状态。
+    syncCarbonSpeakerBar(contact) {
+        const isCarbon = !!(typeof App !== 'undefined' && App.isCarbonLlmContact?.(contact));
+        const viewChat = this.els.viewChat || document.getElementById('view-chat');
+        const footer = viewChat?.querySelector('.app-footer');
+        const bar = this.els.carbonSpeakerBar || document.getElementById('carbon-speaker-bar');
+        const charBtn = this.els.carbonSpeakerChar || document.getElementById('carbon-speaker-char');
+        const userBtn = this.els.carbonSpeakerUser || document.getElementById('carbon-speaker-user');
+        const charAvatar = this.els.carbonSpeakerCharAvatar || document.getElementById('carbon-speaker-char-avatar');
+        const charName = this.els.carbonSpeakerCharName || document.getElementById('carbon-speaker-char-name');
+        const userAvatar = this.els.carbonSpeakerUserAvatar || document.getElementById('carbon-speaker-user-avatar');
+
+        if (viewChat) viewChat.classList.toggle('carbon-llm-active', isCarbon);
+        if (footer) footer.classList.toggle('carbon-llm-active', isCarbon);
+        if (bar) bar.classList.toggle('hidden', !isCarbon);
+
+        if (isCarbon && contact) {
+            const speaker = App.getCarbonSpeakerRole(contact.id);
+            const isCharActive = speaker === 'assistant';
+            const displayName = contact.name || '角色';
+            if (charAvatar) charAvatar.src = contact.avatar || './assets/images/char.jpg';
+            if (charName) charName.textContent = displayName;
+            if (userAvatar) userAvatar.src = this.getUserAvatar(contact);
+            if (charBtn) {
+                charBtn.classList.toggle('is-active', isCharActive);
+                charBtn.setAttribute('aria-pressed', isCharActive ? 'true' : 'false');
+            }
+            if (userBtn) {
+                userBtn.classList.toggle('is-active', !isCharActive);
+                userBtn.setAttribute('aria-pressed', !isCharActive ? 'true' : 'false');
+            }
+            if (this.els.input) {
+                this.els.input.placeholder = isCharActive
+                    ? `替「${displayName}」说点什么...`
+                    : '以「我」的身份说点什么...';
+            }
+        } else if (this.els.input) {
+            this.els.input.placeholder = '说点什么...';
+        }
+
+        if (contact) this.updateRerollState(contact);
     },
 
 
@@ -5111,13 +5228,39 @@ const App = {
                         status: job.status
                     });
                     if (job.status === 'running') {
-                        const contact = pending.context && pending.context.scope === 'moments'
+                        const contact = (pending.context?.scope === 'moments' || pending.context?.scope === 'carbon_vision')
                             ? null
                             : STATE.contacts.find(c => c.id === pending.contactId);
                         if (contact) {
                             await this.applyAsyncBackendAgentStage(job, contact);
                         }
                         hasRunningJob = true;
+                        continue;
+                    }
+
+                    // ★ 碳基大模型纯识图后台任务：只往原气泡补写 image_description 并记录视觉账单，不插入 AI 回复气泡。
+                    if (pending.context?.scope === 'carbon_vision') {
+                        if (job.status === 'done') {
+                            if (typeof UsageStats !== 'undefined' && typeof UsageStats.recordVisionOnlyJob === 'function') {
+                                UsageStats.recordVisionOnlyJob({ ...job, jobId: pending.jobId });
+                            }
+                            const contact = STATE.contacts.find(item => item.id === pending.contactId);
+                            const targetMsg = contact?.history?.find(msg => msg?.messageId === pending.context.messageId);
+                            if (targetMsg && job.image_description) {
+                                ChatBubbles.setImageDescriptions(targetMsg, job.image_description);
+                                await Storage.saveContacts();
+                                if (targetMsg.isImageExpired && this.isViewingContactChat(contact.id)) {
+                                    UI.renderChatHistory(contact, false, true);
+                                }
+                            }
+                        } else if (job.status === 'failed') {
+                            console.warn('[碳基大模型] 后台纯识图任务失败:', job.error || 'vision_job_failed');
+                            if (typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                                Toast.show('后台识图未完成，原图已保留', { icon: 'triangle-exclamation-point', duration: 2200 });
+                            }
+                        }
+                        await API.deleteChatJob(pending.backendUrl, pending.jobId, pending.token);
+                        API.forgetPendingJob(pending.jobId);
                         continue;
                     }
 
@@ -5345,6 +5488,15 @@ const App = {
                         error: error.message
                     });
                     if (error.status === 404) {
+                        // ★ 纯识图后台任务若在远端过期或被清理，轻提示原图已保留并清理本地记录，绝不能往聊天窗口插假的角色失败气泡。
+                        if (pending.context?.scope === 'carbon_vision') {
+                            API.forgetPendingJob(pending.jobId);
+                            this.renderAsyncBackendPendingJobs();
+                            if (typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                                Toast.show('后台识图未完成，原图已保留', { icon: 'triangle-exclamation-point', duration: 2200 });
+                            }
+                            continue;
+                        }
                         // ★ Worker 说 job 不存在：通常是 TTL 过期、手动删除、或旧任务残留。
                         // 手机端看不到控制台，所以这里直接清本地 pending，并把当前聊天 loading 停掉，
                         // 避免页面一直显示“接收中”却没有任何可见错误。
@@ -5418,6 +5570,16 @@ const App = {
             API.markPendingJobFailed(pending.jobId, message);
             this.renderMomentsUI();
             this.renderAsyncBackendPendingJobs();
+            return;
+        }
+
+        // ★ 碳基纯识图后台任务超时只标记任务已停止并轻提示原图已保留，绝不往聊天记录里伪造角色错误气泡或未读红点。
+        if (pending.context?.scope === 'carbon_vision') {
+            API.markPendingJobFailed(pending.jobId, message);
+            this.renderAsyncBackendPendingJobs();
+            if (typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                Toast.show('后台识图未完成，原图已保留', { icon: 'triangle-exclamation-point', duration: 2200 });
+            }
             return;
         }
 
@@ -10900,7 +11062,10 @@ const App = {
         const pendingHtml = jobs.slice(0, 6).map(job => {
             const ageMs = now - Number(job.createdAt || now);
             const isStale = job.status !== 'failed' && ageMs > 30 * 60 * 1000;
-            const label = job.context?.scope === 'moments' ? '朋友圈' : '聊天';
+            const scope = job.context?.scope || '';
+            const label = scope === 'moments'
+                ? '朋友圈'
+                : (scope === 'carbon_vision' ? '识图' : (scope === 'proactive_reroll' ? '主动消息' : '聊天'));
             const statusText = job.status === 'failed' ? '已停止' : (isStale ? '可能卡住' : '接收中');
             return `
                 <div class="async-backend-pending-item ${isStale ? 'is-stale' : ''}">
@@ -11066,6 +11231,7 @@ const App = {
         }
 
         UI.renderChatHistory(contact);
+        UI.syncCarbonSpeakerBar(contact);
         UI.renderContacts(); 
         this.restorePendingAgentConfirmations(contact);
     },
@@ -11099,7 +11265,9 @@ const App = {
 
     getDynamicContextWarnKey(contact, requestSettings) {
         // 同一轮页面里同一个 API 预设只提醒一次；用户如果确认，会直接写进设置。
-        const presetName = contact?.linkedPresetName || 'global';
+        const presetName = (contact?.linkedPresetName && contact.linkedPresetName !== '__carbon_llm__')
+            ? contact.linkedPresetName
+            : 'global';
         const apiUrl = requestSettings?.API_URL || '';
         const model = requestSettings?.MODEL || '';
         return `dynamic-context-system-role:${presetName}:${apiUrl}:${model}`;
@@ -11113,7 +11281,9 @@ const App = {
         if (sessionStorage.getItem(warnKey) === '1') return false;
         sessionStorage.setItem(warnKey, '1');
 
-        const presetName = contact?.linkedPresetName || '';
+        const presetName = (contact?.linkedPresetName && contact.linkedPresetName !== '__carbon_llm__')
+            ? contact.linkedPresetName
+            : '';
         const targetText = presetName
             ? `API 预设「${presetName}」`
             : '当前全局文字模型设置';
@@ -11408,8 +11578,16 @@ const App = {
             CUSTOM_REQUEST_BODY_JSON: STATE.settings.CUSTOM_REQUEST_BODY_JSON || ''
         };
 
-        // 1.2 检查预设覆盖
-        if (contact.linkedPresetName) {
+        // 1.2 检查预设覆盖（碳基大模型仅在线上单聊生效；线下见面、电话通讯等走 API 时回退全局默认设置）
+        if (contact.linkedPresetName === '__carbon_llm__') {
+            // ★ 进入线下见面页 / 通话页时已主动弹过 Toast 的会话不再逐句刷屏；直接调用或尚未提示过时兜底轻提示一次。
+            const activePhoneSameContact = typeof PhoneCall !== 'undefined' && PhoneCall.session?.contact?.id === contact.id;
+            const activeOfflineSameContact = this._carbonOfflineNotifiedContactId === contact.id && this.isOfflineChatOpen?.(contact.id);
+            if (!activePhoneSameContact && !activeOfflineSameContact && typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                Toast.show('碳基大模型仅在线上单聊生效\n已自动使用全局默认模型', { icon: 'triangle-exclamation-point', duration: 2400 });
+                if (this.isOfflineChatOpen?.(contact.id)) this._carbonOfflineNotifiedContactId = contact.id;
+            }
+        } else if (contact.linkedPresetName) {
             const presets = STATE.settings.API_PRESETS || [];
             const targetPreset = presets.find(p => p.name === contact.linkedPresetName);
 
@@ -11531,13 +11709,224 @@ const App = {
         this.renderAsyncBackendPendingJobs();
     },
 
+    // ★★★★★ 碳基大模型（线上单聊自导自演模式）START ★★★★★
+    CARBON_LLM_PRESET_VALUE: '__carbon_llm__',
+
+    isCarbonLlmPreset(presetValue) {
+        return presetValue === this.CARBON_LLM_PRESET_VALUE;
+    },
+
+    isCarbonLlmContact(contact) {
+        return !!(contact && this.isCarbonLlmPreset(contact.linkedPresetName));
+    },
+
+    getCarbonSpeakerRole(contactId) {
+        const map = STATE.carbonSpeakerByContact || (STATE.carbonSpeakerByContact = {});
+        return map[contactId] === 'assistant' ? 'assistant' : 'user';
+    },
+
+    setCarbonSpeakerRole(contactId, role) {
+        if (!contactId) return;
+        const map = STATE.carbonSpeakerByContact || (STATE.carbonSpeakerByContact = {});
+        map[contactId] = role === 'assistant' ? 'assistant' : 'user';
+    },
+
+    // ★ 碳基大模型发图时的独立识图回填：
+    //   仅当用户选择「独立识图 API」时才触发，不阻塞本地上屏；
+    //   启用后台回复接收时创建 /jobs 纯识图后台任务（vision_only: true，支持 server_secret 与切后台 polling 回填），
+    //   未启用时走浏览器直连；不论图片由 user 还是 char 发出，都把识图描述持久化写入气泡。
+    async describeCarbonImagesInBackground(contact, targetMsg, images) {
+        if (!contact || !targetMsg || !Array.isArray(images) || !images.length) return;
+        const visionSettings = this.buildChatVisionSettings();
+        const imageParts = ChatBubbles.visibleImages(targetMsg).filter(part => part.src && !part.description);
+        visionSettings.imageKeys = imageParts.map(part => part.key);
+        if (!visionSettings.url) {
+            console.warn('[碳基大模型] 未配置独立识图 API 地址，已跳过图片描述生成。');
+            if (typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                Toast.show('未配置独立识图 API 地址，本次图片未生成文字描述', { icon: 'triangle-exclamation-point', duration: 2200 });
+            }
+            return;
+        }
+
+        const useWorkerVision = typeof API.shouldUseAsyncBackend === 'function'
+            && API.shouldUseAsyncBackend(STATE.settings);
+
+        if (!useWorkerVision && !visionSettings.key) {
+            console.warn('[碳基大模型] 未配置独立识图 API Key，已跳过图片描述生成。');
+            if (typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                Toast.show('未配置独立识图 API Key，本次图片未生成文字描述', { icon: 'triangle-exclamation-point', duration: 2200 });
+            }
+            return;
+        }
+
+        try {
+            if (useWorkerVision && typeof API.createVisionOnlyJob === 'function') {
+                const created = await API.createVisionOnlyJob(images, visionSettings, STATE.settings);
+                if (!created?.jobId) return;
+                // ★ 必须按 API.rememberPendingJob(jobId, settings) 的真实双参签名登记，保证 localStorage 字段与恢复链路完全一致。
+                API.rememberPendingJob(created.jobId, {
+                    ...STATE.settings,
+                    ASYNC_BACKEND_URL: created.backendUrl,
+                    ASYNC_BACKEND_TOKEN: created.token,
+                    CONTACT_ID: contact.id,
+                    ASYNC_BACKEND_USER_MESSAGE_ID: targetMsg.messageId,
+                    CHAT_HISTORY_KEY: 'history',
+                    ASYNC_BACKEND_CONTEXT: {
+                        scope: 'carbon_vision',
+                        contactId: contact.id,
+                        messageId: targetMsg.messageId
+                    }
+                });
+                this.renderAsyncBackendPendingJobs?.();
+                this.scheduleAsyncBackendResumeCheck?.(1500);
+                return;
+            }
+
+            const imageDescription = await API.analyzeImage(images, visionSettings);
+            if (!imageDescription || !contact.history?.includes(targetMsg)) return;
+            ChatBubbles.setImageDescriptions(targetMsg, imageDescription);
+            await Storage.saveContacts();
+            // ★ 若图片在识图完成前已被新图顶掉过期，刷新一次以同步最新描述。
+            if (targetMsg.isImageExpired && this.isViewingContactChat(contact.id)) {
+                UI.renderChatHistory(contact, false, true);
+            }
+        } catch (err) {
+            console.warn('[碳基大模型] 独立识图失败（不影响已发送消息）:', err);
+            if (typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                if (err?.code === 'worker_vision_only_not_deployed') {
+                    Toast.show('Worker 尚未更新纯识图后台任务，请重新部署后端', { icon: 'triangle-exclamation-point', duration: 2400 });
+                } else {
+                    Toast.show('后台识图未完成，原图已保留', { icon: 'triangle-exclamation-point', duration: 2200 });
+                }
+            }
+        }
+    },
+
+    // ★ 碳基大模型线上单聊发送：
+    //   按当前选中的身份（user / assistant）直接构造标准历史消息、立即上屏、自动切换至对方身份；
+    //   全程不调用对话大模型；发图时按 IMAGE_API_MODE 决定是否后台调用独立识图 API。
+    async handleCarbonSend(contact) {
+        if (!contact) return;
+        if (STATE.imageReadToken) {
+            Toast.show('图片正在读取，请稍后发送。', { icon: 'warning' });
+            return;
+        }
+
+        const rawText = UI.els.input ? UI.els.input.value.trim() : '';
+        const pendingImages = ChatImages.list(STATE.pendingImage);
+        const hasPendingImage = pendingImages.length > 0;
+        if (!rawText && !hasPendingImage) return;
+
+        // 跳转模式下发新消息，先切回最新底部再追加。
+        if (STATE.chatMode === 'jump') {
+            STATE.chatMode = 'normal';
+            STATE.visibleMsgCount = Math.max(CONFIG.CHAT_PAGE_SIZE, STATE.visibleMsgCount || 15);
+            UI.renderChatHistory(contact);
+        }
+        UI.touchContactPresence(contact);
+
+        const speakerRole = this.getCarbonSpeakerRole(contact.id);
+        const isChar = speakerRole === 'assistant';
+        const timestamp = formatTimestamp();
+        const now = Date.now();
+        const currentMsgIndex = contact.history.length;
+
+        // ★ 与正常聊天保持完全一致的数据结构：user 带时间前缀，assistant 存纯正文，切回硅基大模型可直接无缝续聊。
+        const newMsg = {
+            role: speakerRole,
+            content: isChar ? rawText : `[${timestamp}] ${rawText}`,
+            timestamp,
+            messageId: ProactiveMessages.makeId(speakerRole),
+            eventAt: now,
+            recordedAt: now,
+            images: hasPendingImage ? pendingImages : null,
+            image_description: null
+        };
+        ChatBubbles.ensure(newMsg);
+        contact.history.push(newMsg);
+
+        // ★ 立即上屏（char 发言不走打字机延时，直接渲染气泡）。
+        const sender = isChar ? 'ai' : 'user';
+        const senderAvatar = isChar ? (contact.avatar || './assets/images/char.jpg') : UI.getUserAvatar(contact);
+        const renderText = isChar ? normalizeChatQuoteBreaks(rawText) : rawText;
+        const paragraphs = splitMessageIntoBubbleParts(renderText);
+
+        const group = document.createElement('div');
+        group.className = 'message-group';
+        group.dataset.msgIndex = currentMsgIndex;
+        group.dataset.sender = sender;
+        group.messageRef = newMsg;
+        group.dataset.messageId = newMsg.messageId;
+
+        if (paragraphs.length > 0) {
+            paragraphs.forEach((p, index) => {
+                if (p.trim() === '---') {
+                    const separator = document.createElement('div');
+                    separator.className = 'chat-separator animate';
+                    group.appendChild(separator);
+                } else {
+                    const bubble = UI.createSingleBubble(
+                        parseCustomMarkdown(p.trim()), sender, senderAvatar, timestamp, currentMsgIndex, true, index, null,
+                        false, false, newMsg
+                    );
+                    group.appendChild(bubble);
+                }
+            });
+        }
+
+        for (const part of ChatBubbles.imageParts(newMsg)) {
+            const imgBubble = UI.createSingleBubble(
+                "", sender, senderAvatar, timestamp, currentMsgIndex, true, paragraphs.length + part.index, part.src,
+                false, false, newMsg
+            );
+            group.appendChild(imgBubble);
+        }
+
+        UI.appendChatMessageGroup(group, timestamp);
+        UI.scrollToBottom();
+
+        // 清理输入框与待发送图片预览。
+        if (UI.els.input) {
+            UI.els.input.value = '';
+            UI.els.input.style.height = '';
+            if (window.innerWidth < 800) UI.els.input.blur();
+        }
+        if (UI.els.previewContainer) {
+            UI.els.previewContainer.replaceChildren();
+            UI.els.previewContainer.style.display = 'none';
+        }
+        STATE.pendingImage = null;
+
+        // ★ 发完自动切到对面身份，方便双人交替对话；想连发时再点一下头像即可。
+        this.setCarbonSpeakerRole(contact.id, isChar ? 'user' : 'assistant');
+        UI.syncCarbonSpeakerBar(contact);
+
+        if (ChatImages.prune(contact.history)) UI.renderChatHistory(contact, false, true);
+        await Storage.saveContacts();
+        UI.renderContacts();
+
+        // ★ 独立识图模式下，后台为本条消息（无论 user 还是 char）补写图片文字描述；
+        //   图文同 API 模式则不调用任何大模型，原图随后续清理自然过期。
+        const imageApiMode = STATE.settings.IMAGE_API_MODE === 'multimodal' ? 'multimodal' : 'separate';
+        if (hasPendingImage && imageApiMode === 'separate') {
+            this.describeCarbonImagesInBackground(contact, newMsg, pendingImages);
+        }
+    },
+    // ★★★★★ 碳基大模型（线上单聊自导自演模式）END ★★★★★
+
     async handleSend(isReroll = false) {
         const contact = STATE.contacts.find(c => c.id === STATE.currentContactId);
         if (!contact) return;
+        // ★ 碳基大模型走本地双人直发分支，不触发 AI 对话请求与重生成。
+        if (this.isCarbonLlmContact?.(contact)) {
+            if (isReroll) return;
+            await this.handleCarbonSend(contact);
+            return;
+        }
         // ★ 只拦本角色的重复请求；其他角色可独立发送和重生成。
         if (STATE.chatRequests?.has(contact.id) || STATE.typingContactIds?.has(contact.id) || STATE.typingContactId === contact.id) return;
         if (typeof API.loadPendingJobs === 'function' && API.loadPendingJobs().some(job =>
-            job.contactId === contact.id && job.status === 'running')) return;
+            job.contactId === contact.id && job.status === 'running' && job.context?.scope !== 'carbon_vision')) return;
         // ★ 主动消息沿用自己的前端/Worker 请求方式，旧正文保留到新结果成功。
         if (isReroll && contact.history?.at(-1)?.proactiveSource) {
             if (STATE.typingContactId === contact.id || !confirm('重新生成这条主动消息？')) return;
@@ -11904,7 +12293,7 @@ const App = {
             // 所以世界书扫描单独吃一份去掉图片描述的 history，避免图片内容误触发关键词。
             const worldInfoScanHistory = recentHistory.map(m => ({
                 role: m.role,
-                content: (m.content || '').replace(/\n\n\[System Info: 对方发送了一张图片，图片内容描述:[\s\S]*$/g, '')
+                content: (m.content || '').replace(/\n\n\[System Info: (?:对方|你)发送了一张图片，图片内容描述:[\s\S]*$/g, '')
             }));
             const worldInfoByType = (typeof WorldInfoEngine.scanByType === 'function')
                 ? WorldInfoEngine.scanByType(userText, worldInfoScanHistory, contact.id, contact.name)
@@ -12454,10 +12843,16 @@ const App = {
         // ★ 共用线下 DOM，进入时按当前角色恢复，不能沿用上一位的按钮状态。
         UI.setLoading(!!STATE.typingContactIds?.has(contact.id), contact.id);
         Storage.saveContacts();
+        // ★ 切换或进入到绑定了碳基大模型的线下见面页时，立即用双行三角形感叹号 Toast 告知用户线下将回退全局默认模型。
+        if (this.isCarbonLlmContact?.(contact) && typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+            this._carbonOfflineNotifiedContactId = contact.id;
+            Toast.show('碳基大模型仅在线上单聊生效\n线下见面将使用全局默认模型', { icon: 'triangle-exclamation-point', duration: 2400 });
+        }
     },
 
     // 收起线下页面：只改视图显隐，绝不动用户的模式选择。
     hideOfflineChat() {
+        this._carbonOfflineNotifiedContactId = null;
         globalThis.ChatVoiceInput?.cancel();
         this.exitOfflineSelectMode();
         document.getElementById('app-container')?.classList.remove('in-offline-mode');
@@ -12521,7 +12916,7 @@ const App = {
         // ★ 线下与线上共用角色级防重，不占用其他角色的请求槽。
         if (STATE.chatRequests?.has(contact.id) || STATE.typingContactIds?.has(contact.id) || STATE.typingContactId === contact.id) return;
         if (typeof API.loadPendingJobs === 'function' && API.loadPendingJobs().some(job =>
-            job.contactId === contact.id && job.status === 'running')) return;
+            job.contactId === contact.id && job.status === 'running' && job.context?.scope !== 'carbon_vision')) return;
         OfflineChat.ensureFields(contact);
         if (STATE.typingContactId === contact.id) return;
 
@@ -16335,6 +16730,36 @@ const App = {
         };
         if(UI.els.rerollBtn) UI.els.rerollBtn.onclick = () => this.handleSend(true);
 
+        // ★ 碳基大模型：点击身份切换栏头像即可切换发言身份（保留当前输入框内容）
+        const bindCarbonSpeakerClick = (btn, role) => {
+            if (!btn) return;
+            btn.addEventListener('click', () => {
+                const contact = STATE.contacts.find(c => c.id === STATE.currentContactId);
+                if (!contact || !this.isCarbonLlmContact(contact)) return;
+                this.setCarbonSpeakerRole(contact.id, role);
+                UI.syncCarbonSpeakerBar(contact);
+                UI.els.input?.focus();
+            });
+        };
+        bindCarbonSpeakerClick(UI.els.carbonSpeakerChar || document.getElementById('carbon-speaker-char'), 'assistant');
+        bindCarbonSpeakerClick(UI.els.carbonSpeakerUser || document.getElementById('carbon-speaker-user'), 'user');
+
+        // ★ 聊天选项：自定义对话模型下拉框交互（支持碳基大模型两行副标题）
+        const charPresetTrigger = document.getElementById('edit-char-preset-trigger');
+        if (charPresetTrigger) {
+            charPresetTrigger.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.toggleCharPresetDropdown();
+            });
+        }
+        document.addEventListener('click', (e) => {
+            const wrap = document.getElementById('edit-char-preset-custom');
+            if (wrap && !wrap.contains(e.target)) this.closeCharPresetDropdown();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') this.closeCharPresetDropdown();
+        });
+
         // ★★★★★ 后台回复接收：切回前台自动补查 START ★★★★★
         // 手机浏览器切后台后，JS 定时器/fetch 经常会被暂停或中断；
         // 切回页面时主动查一次 pending job，避免回复已经生成但聊天页还停在旧状态。
@@ -19129,15 +19554,8 @@ const App = {
         if (modalSave) modalSave.disabled = false;
         if (userPreview) userPreview.src = UI.getUserAvatar(c);
 
-        // === 预设下拉框填充 (保留原逻辑) ===
-        presetSelect.innerHTML = '<option value="">-- 跟随全局默认设置 --</option>';
-        const presets = STATE.settings.API_PRESETS || []; 
-        presets.forEach(p => {
-            const option = document.createElement('option');
-            option.value = p.name; 
-            option.textContent = `${p.name} (${p.model})`; 
-            presetSelect.appendChild(option);
-        });
+        // === 预设下拉框填充（同步原生隐藏 select 与自定义两行下拉菜单，保留已删除旧预设提示） ===
+        this.renderCharPresetDropdown(presetSelect, id ? (c?.linkedPresetName || '') : '');
 
         // === System Prompt 预设下拉框填充 ===
         // 空值代表“跟随主设置当前全局内容”，不绑定任何固定预设。
@@ -19166,7 +19584,7 @@ const App = {
             PhoneCall.fillPresetSelect('edit-phone-preset', c.phonePresetName || '', '-- 跟随角色当前对话模型 --');
             
             preview.src = c.avatar || './assets/images/char.jpg';
-            presetSelect.value = c.linkedPresetName || "";
+            this.syncCharPresetDropdown(c.linkedPresetName || "");
             if (systemPresetSelect) systemPresetSelect.value = c.linkedSystemPromptPresetName || "";
             
             // 显示危险按钮
@@ -19205,7 +19623,7 @@ const App = {
             PhoneCall.fillPresetSelect('edit-phone-preset', '', '-- 跟随角色当前对话模型 --');
             
             preview.src = './assets/images/char.jpg'; 
-            presetSelect.value = "";
+            this.syncCharPresetDropdown("");
             if (systemPresetSelect) systemPresetSelect.value = "";
             
             // 隐藏危险按钮
@@ -19241,6 +19659,132 @@ const App = {
         group.classList.toggle('fold-mode', isEdit);
         // 不记忆上次状态：新建始终展开，编辑每次打开都收起。
         fold.open = !isEdit;
+    },
+
+    // ★ 构建「对话模型」下拉选项列表：
+    //   首项跟随全局默认，次项为碳基大模型（支持两行副标题），其后为 API 预设；
+    //   若角色原本绑定的预设已被删除，保留失效项提示用户重新选择，避免打开弹窗保存其它设置时被静默洗成全局默认。
+    getCharPresetOptions(selectedValue = '') {
+        const options = [
+            { value: '', main: '-- 跟随全局默认设置 --', sub: '' },
+            { value: this.CARBON_LLM_PRESET_VALUE, main: '碳基大模型', sub: '“我替心中的ta发声”' }
+        ];
+        const presets = STATE.settings.API_PRESETS || [];
+        presets.forEach(p => {
+            options.push({
+                value: p.name,
+                main: `${p.name} (${p.model})`,
+                sub: ''
+            });
+        });
+        if (selectedValue && !this.isCarbonLlmPreset(selectedValue) && !presets.some(p => p.name === selectedValue)) {
+            options.push({
+                value: selectedValue,
+                main: selectedValue,
+                sub: '（预设已删除，请重新选择）'
+            });
+        }
+        return options;
+    },
+
+    renderCharPresetDropdown(presetSelect = document.getElementById('edit-char-preset'), selectedValue = '') {
+        const options = this.getCharPresetOptions(selectedValue);
+        if (presetSelect) {
+            presetSelect.innerHTML = '';
+            options.forEach(item => {
+                const opt = document.createElement('option');
+                opt.value = item.value;
+                opt.textContent = item.sub ? `${item.main} - ${item.sub}` : item.main;
+                presetSelect.appendChild(opt);
+            });
+        }
+
+        const menu = document.getElementById('edit-char-preset-menu');
+        if (!menu) return;
+        this.closeCharPresetDropdown();
+        menu.replaceChildren();
+        options.forEach(item => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'custom-preset-option';
+            btn.setAttribute('role', 'option');
+            btn.dataset.value = item.value;
+
+            const mainSpan = document.createElement('span');
+            mainSpan.className = 'custom-preset-option-main';
+            mainSpan.textContent = item.main;
+            btn.appendChild(mainSpan);
+
+            if (item.sub) {
+                const subSpan = document.createElement('span');
+                subSpan.className = 'custom-preset-option-sub';
+                subSpan.textContent = item.sub;
+                btn.appendChild(subSpan);
+            }
+
+            btn.addEventListener('click', () => {
+                this.syncCharPresetDropdown(item.value);
+                this.closeCharPresetDropdown();
+            });
+            menu.appendChild(btn);
+        });
+    },
+
+    syncCharPresetDropdown(value = '') {
+        const presetSelect = document.getElementById('edit-char-preset');
+        const options = this.getCharPresetOptions(value);
+        const matched = options.find(item => item.value === value) || options[0];
+        const finalValue = matched ? matched.value : '';
+
+        if (presetSelect) presetSelect.value = finalValue;
+
+        const trigger = document.getElementById('edit-char-preset-trigger');
+        if (trigger && matched) {
+            const mainEl = trigger.querySelector('.custom-preset-main');
+            const subEl = trigger.querySelector('.custom-preset-sub');
+            if (mainEl) mainEl.textContent = matched.main;
+            if (subEl) {
+                subEl.textContent = matched.sub || '';
+                subEl.style.display = matched.sub ? 'block' : 'none';
+            }
+        }
+
+        const menu = document.getElementById('edit-char-preset-menu');
+        if (menu) {
+            menu.querySelectorAll('.custom-preset-option').forEach(btn => {
+                const isSelected = btn.dataset.value === finalValue;
+                btn.classList.toggle('is-selected', isSelected);
+                btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            });
+        }
+
+        const hint = document.getElementById('edit-char-preset-hint');
+        if (hint) {
+            hint.textContent = this.isCarbonLlmPreset(finalValue)
+                ? '仅在线上单聊生效：输入框上方将显示双方头像切换栏；线下见面、电话通讯与主动消息会自动回退全局默认模型。'
+                : '选择后，该角色将使用此模型聊天。';
+        }
+    },
+
+    toggleCharPresetDropdown() {
+        const wrap = document.getElementById('edit-char-preset-custom');
+        const menu = document.getElementById('edit-char-preset-menu');
+        const trigger = document.getElementById('edit-char-preset-trigger');
+        if (!wrap || !menu || !trigger) return;
+        const willOpen = menu.classList.contains('hidden');
+        menu.classList.toggle('hidden', !willOpen);
+        wrap.classList.toggle('is-open', willOpen);
+        trigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    },
+
+    closeCharPresetDropdown() {
+        const wrap = document.getElementById('edit-char-preset-custom');
+        const menu = document.getElementById('edit-char-preset-menu');
+        const trigger = document.getElementById('edit-char-preset-trigger');
+        if (!wrap || !menu || !trigger) return;
+        menu.classList.add('hidden');
+        wrap.classList.remove('is-open');
+        trigger.setAttribute('aria-expanded', 'false');
     },
 
     // ★ 把弹窗里的模式 tab 同步到指定模式（滑块位置 + aria-selected）。
@@ -19316,10 +19860,11 @@ const App = {
         await Storage.saveContacts();
         UI.renderContacts();
         
-        // 如果当前正好在聊这个角色，刷新头像和聊天记录。
+        // 如果当前正好在聊这个角色，刷新头像、碳基身份栏和聊天记录。
         if (STATE.currentContactId === contact.id) {
             UI.updateChatHeader(contact);
             UI.renderChatHistory(contact);
+            UI.syncCarbonSpeakerBar(contact);
             if (userAvatar && this.isOfflineChatOpen(contact.id)) {
                 UI.renderOfflineChatHistory(contact, false, true);
             }
@@ -19330,7 +19875,14 @@ const App = {
         if (this.editingId && chatModeSection && chatModeSection.style.display !== 'none') {
             const modeTabs = document.getElementById('chat-mode-tabs');
             const pendingMode = modeTabs?.dataset.mode || 'online';
+            const wasAlreadyOffline = OfflineChat.isOffline(contact);
             this.applyChatModeChange(contact, pendingMode);
+            // ★ 若用户原本就在「线下见面」页里打开聊天选项、把模型改成碳基大模型并点保存（mode 未变不会重进 openOfflineChat），同样立即提示。
+            if (wasAlreadyOffline && pendingMode === 'offline' && this.isCarbonLlmContact(contact)
+                && typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                this._carbonOfflineNotifiedContactId = contact.id;
+                Toast.show('碳基大模型仅在线上单聊生效\n线下见面将使用全局默认模型', { icon: 'triangle-exclamation-point', duration: 2400 });
+            }
         }
 
         // 关闭弹窗
