@@ -15401,7 +15401,8 @@ body.dark-mode .forum-settings-fold-header { color: #b0b0b0; }
     cursor: pointer;
     background: #fff;
     color: inherit;
-    font: inherit;
+    /* ★ 只继承字体族，不写 font: inherit 简写，让正文字号直接沿用 .setting-input（桌面 14px / 移动端 0.95rem） */
+    font-family: inherit;
     line-height: 1.35;
 }
 
