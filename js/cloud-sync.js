@@ -11,6 +11,8 @@
 //   - forgetRememberedPassphrase(): 清掉本浏览器记住的同步主密码
 //   - _encryptBackupPayload(): 上传前加密整个备份 data，保护 API Key / Token
 //   - _decryptCloudBackup(): 恢复时识别加密备份，并用同步主密码解开
+//   - resolveLocalBackupFiles(): 本地文件恢复统一解包（兼容明文 JSON / 云端加密压缩包 / .gz / Gist 分片）
+//   - _uploadTextWithProgress() / _readResponseTextWithProgress(): 上传与拉取实时字节进度及网速统计
 //   - _validateBackupBeforeUpload(): 上传前检查明文/密文备份结构，避免空备份覆盖云端
 const CloudSync = {
     rememberPassphraseKey: 'TW_SYNC_BACKUP_PASSPHRASE_V1',
@@ -18,6 +20,8 @@ const CloudSync = {
     gistManifestFileName: 'telewindy-backup-manifest.json',
     gistChunkFilePrefix: 'telewindy-backup-part-',
     gistChunkSize: 4 * 1024 * 1024,
+    // ★ 上传期间桌面卡片只有单行空间，这里存放独立的紧凑进度文案，普通状态切换时自动清空。
+    desktopStatusOverride: '',
 
     els: {
         provider: document.getElementById('sync-provider'),
@@ -25,6 +29,7 @@ const CloudSync = {
         gistIdInput: document.getElementById('gist-id-input'),
         token: document.getElementById('gist-token'), // 这里填密码/Token
         status: document.getElementById('gist-status'),
+        progress: document.getElementById('gist-progress'),
         groupUrl: document.getElementById('group-custom-url'),
         groupGistId: document.getElementById('group-gist-id'),
         groupGistTutorial: document.getElementById('group-gist-tutorial'),
@@ -86,14 +91,50 @@ const CloudSync = {
         if (event && event.target !== event.currentTarget) return;
         document.getElementById('gist-tutorial-modal')?.classList.add('hidden');
     },
-    showStatus(msg, isError = false) {
-        if(!this.els.status) return;
-        this.els.status.textContent = msg;
-        this.els.status.style.color = isError ? '#f92f2fff' : '#3ec444ff';
-        // 桌面云同步卡片只做快捷显示；主状态一变，就顺手同步过去。
+    _syncDesktopStatus() {
+        // 桌面云同步卡片只做快捷显示；主状态或紧凑进度一变，就顺手同步过去。
         if (typeof App !== 'undefined' && typeof App.renderDesktopCloudSyncStatus === 'function') {
             App.renderDesktopCloudSyncStatus();
         }
+    },
+
+    clearProgress(syncDesktop = true) {
+        this.desktopStatusOverride = '';
+        if (this.els.progress) {
+            this.els.progress.textContent = '';
+            this.els.progress.classList.add('hidden');
+        }
+        if (syncDesktop) this._syncDesktopStatus();
+    },
+
+    showStatus(msg, isError = false) {
+        // ★ 切换到任何常规状态（准备、完成、报错）时自动收起第二行进度，避免残留旧传输数据。
+        this.clearProgress(false);
+        if(!this.els.status) return;
+        this.els.status.textContent = msg;
+        this.els.status.style.color = isError ? '#f92f2fff' : '#3ec444ff';
+        this._syncDesktopStatus();
+    },
+
+    showUploadProgress(progressLine, desktopLine = '') {
+        // ★ 设置弹窗内保留第一行原始/压缩体积详情，在第二行展示上传进度；桌面卡片只有一行，同步为紧凑进度。
+        if (this.els.progress) {
+            this.els.progress.textContent = progressLine;
+            this.els.progress.classList.toggle('hidden', !progressLine);
+        }
+        this.desktopStatusOverride = desktopLine || (progressLine ? `正在上传: ${progressLine}` : '');
+        this._syncDesktopStatus();
+    },
+
+    showPullProgress(progressLine) {
+        // ★ 拉取采用极简紧凑单行，设置弹窗与桌面卡片直接共用同一句短文案。
+        this.clearProgress(false);
+        const text = `正在拉取: ${progressLine}`;
+        if (this.els.status) {
+            this.els.status.textContent = text;
+            this.els.status.style.color = '#3ec444ff';
+        }
+        this._syncDesktopStatus();
     },
 
     _getCrypto() {
@@ -228,7 +269,9 @@ const CloudSync = {
 
             const onCancel = () => {
                 close();
-                reject(new Error('已取消：未填写同步主密码'));
+                const cancelErr = new Error('已取消：未填写同步主密码');
+                cancelErr.isUserCancelled = true;
+                reject(cancelErr);
             };
 
             const onForget = () => {
@@ -313,14 +356,14 @@ const CloudSync = {
         };
     },
 
-    async _decryptCloudBackup(json) {
-        // ★ 云端恢复必须验证主密码和密文完整性；旧明文文件保留在手动导入入口。
+    async _decryptCloudBackup(json, actionText = '恢复云备份') {
+        // ★ 云端恢复与本地导入云备份均须验证主密码和密文完整性。
         if (json?.encrypted !== true) throw new Error('云恢复仅接受加密备份。旧明文备份请下载后使用本地导入。');
         if (!json.crypto || json.crypto.scheme !== 'PBKDF2-SHA256-AES-GCM') {
             throw new Error('加密备份格式不受支持');
         }
 
-        const passphrase = await this._askBackupPassphrase('恢复云备份');
+        const passphrase = await this._askBackupPassphrase(actionText);
         const saltBuffer = this._base64ToBuffer(json.crypto.salt);
         const iv = new Uint8Array(this._base64ToBuffer(json.crypto.iv));
         const ciphertext = this._base64ToBuffer(json.crypto.ciphertext);
@@ -447,6 +490,356 @@ const CloudSync = {
             return `${uploadSize}（原始 ${sourceSize}，压缩后 ${packedSize}）`;
         }
         return uploadSize;
+    },
+
+    // --- 传输进度与速度格式化（供上传 XHR 与下载流共用） ---
+    _formatCompactBytes(byteLength, referenceTotal = 0) {
+        const size = Math.max(0, Number(byteLength) || 0);
+        const ref = Math.max(size, Number(referenceTotal) || 0);
+        // ★ 大于 0.1MB 的备份统一按 M 显示（如 1.5M / 27.3M），避免传输途中单位跳变导致宽度闪烁。
+        if (ref >= 100 * 1024) {
+            return `${(size / 1024 / 1024).toFixed(1)}M`;
+        }
+        if (ref >= 1024) {
+            return `${(size / 1024).toFixed(1)}K`;
+        }
+        return `${Math.round(size)}B`;
+    },
+
+    _formatTransferSpeed(bytesPerSec) {
+        const speed = Number(bytesPerSec) || 0;
+        if (!Number.isFinite(speed) || speed <= 0) return '0 KB/s';
+        if (speed < 1024) return `${Math.max(1, Math.round(speed))} B/s`;
+        if (speed < 1024 * 1024) return `${Math.round(speed / 1024)} KB/s`;
+        return `${(speed / 1024 / 1024).toFixed(1)} MB/s`;
+    },
+
+    _formatTransferProgressText(loadedBytes, totalBytes, speedBytesPerSec) {
+        const loaded = Math.max(0, Number(loadedBytes) || 0);
+        const total = Math.max(0, Number(totalBytes) || 0);
+        const speedText = this._formatTransferSpeed(speedBytesPerSec);
+        // ★ 若服务端开了动态 gzip，流式读出的解压字节可能大于响应头 Content-Length；此时自动降级为无总大小显示。
+        if (total > 0 && loaded <= total) {
+            return `${this._formatCompactBytes(loaded, total)} / ${this._formatCompactBytes(total, total)}, ${speedText}`;
+        }
+        return `${this._formatCompactBytes(loaded)}, ${speedText}`;
+    },
+
+    _createTransferTracker(totalBytes, onReport, throttleMs = 180) {
+        const startedAt = Date.now();
+        const samples = [{ time: startedAt, bytes: 0 }];
+        let lastReportAt = 0;
+
+        return {
+            report: (loadedBytes, force = false) => {
+                if (typeof onReport !== 'function') return;
+                const now = Date.now();
+                if (!force && lastReportAt > 0 && (now - lastReportAt) < throttleMs) return;
+                lastReportAt = now;
+
+                const loaded = Math.max(0, Number(loadedBytes) || 0);
+                samples.push({ time: now, bytes: loaded });
+                // ★ 用最近 1.5 秒滑动窗口计算实时网速，跨境 VPS 卡顿或提速能立刻反映出来。
+                while (samples.length > 2 && (now - samples[1].time) > 1500) {
+                    samples.shift();
+                }
+
+                const anchor = samples[0];
+                const elapsedSec = (now - anchor.time) / 1000;
+                const speed = elapsedSec >= 0.08 ? (loaded - anchor.bytes) / elapsedSec : 0;
+                const progressText = this._formatTransferProgressText(loaded, totalBytes, speed);
+                onReport(progressText, { loadedBytes: loaded, totalBytes, speed });
+            }
+        };
+    },
+
+    async _readResponseTextWithProgress(res, onProgressText, options = {}) {
+        const initialLoaded = Math.max(0, Number(options.initialLoadedBytes) || 0);
+        const headerLength = Number(res.headers?.get?.('Content-Length') || res.headers?.get?.('content-length') || 0);
+        const totalBytes = Math.max(0, Number(options.knownTotalBytes) || headerLength || 0);
+
+        // ★ 兼容无 ReadableStream 的旧环境或轻量测试桩，自动回退到 res.text()。
+        if (!res.body || typeof res.body.getReader !== 'function') {
+            const fallbackText = await res.text();
+            const fallbackSize = new Blob([fallbackText]).size;
+            if (typeof onProgressText === 'function') {
+                const tracker = this._createTransferTracker(totalBytes || (initialLoaded + fallbackSize), onProgressText);
+                tracker.report(initialLoaded + fallbackSize, true);
+            }
+            return fallbackText;
+        }
+
+        const tracker = options.tracker || this._createTransferTracker(totalBytes, onProgressText);
+        if (initialLoaded === 0) tracker.report(0, true);
+
+        const reader = res.body.getReader();
+        const chunks = [];
+        let receivedBytes = 0;
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength) {
+                chunks.push(value);
+                receivedBytes += value.byteLength;
+                tracker.report(initialLoaded + receivedBytes);
+            }
+        }
+
+        tracker.report(initialLoaded + receivedBytes, true);
+
+        const merged = new Uint8Array(receivedBytes);
+        let offset = 0;
+        for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        return new TextDecoder('utf-8').decode(merged);
+    },
+
+    async _uploadTextWithProgress({ url, method = 'POST', headers = {}, bodyText = '', onProgressText, onUploadComplete }) {
+        const totalBytes = new Blob([bodyText]).size;
+
+        // ★ fetch 不支持上传字节进度；浏览器环境优先走 XMLHttpRequest，无 XHR 环境回退 fetch。
+        if (typeof XMLHttpRequest !== 'function') {
+            if (typeof onProgressText === 'function') {
+                onProgressText(this._formatTransferProgressText(0, totalBytes, 0));
+            }
+            const res = await fetch(url, { method, headers, body: bodyText });
+            if (typeof onProgressText === 'function') {
+                onProgressText(this._formatTransferProgressText(totalBytes, totalBytes, totalBytes));
+            }
+            return res;
+        }
+
+        return await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            const tracker = this._createTransferTracker(totalBytes, onProgressText);
+
+            xhr.open(method, url, true);
+            Object.entries(headers || {}).forEach(([key, val]) => {
+                if (val !== undefined && val !== null) xhr.setRequestHeader(key, val);
+            });
+
+            // 先渲染初始总大小，避免慢速链路首包发出前状态区空白。
+            tracker.report(0, true);
+
+            if (xhr.upload) {
+                xhr.upload.onprogress = (event) => {
+                    const loaded = Math.min(event.loaded || 0, totalBytes || event.total || event.loaded || 0);
+                    tracker.report(loaded);
+                };
+                xhr.upload.onload = () => {
+                    tracker.report(totalBytes, true);
+                    if (typeof onUploadComplete === 'function') onUploadComplete(totalBytes);
+                };
+            }
+
+            xhr.onload = () => {
+                const responseText = typeof xhr.responseText === 'string' ? xhr.responseText : '';
+                resolve({
+                    ok: xhr.status >= 200 && xhr.status < 300,
+                    status: xhr.status,
+                    statusText: xhr.statusText || '',
+                    text: async () => responseText,
+                    json: async () => JSON.parse(responseText)
+                });
+            };
+
+            xhr.onerror = () => reject(new Error('网络请求失败，请检查服务器地址、跨域配置或网络连接'));
+            xhr.ontimeout = () => reject(new Error('上传连接超时，请稍后重试'));
+            xhr.onabort = () => reject(new Error('上传已取消'));
+
+            xhr.send(bodyText);
+        });
+    },
+
+    async _extractErrorMessage(res, fallbackMsg) {
+        try {
+            const text = await res.text();
+            if (text) {
+                const parsed = JSON.parse(text);
+                if (parsed && (parsed.error || parsed.message)) {
+                    return parsed.error || parsed.message;
+                }
+            }
+        } catch (_) {
+            // ★ 非 JSON 错误页（如 Nginx 413 / 502 HTML）忽略解析错误，返回带 HTTP 状态码的提示。
+        }
+        return res?.status ? `${fallbackMsg} (HTTP ${res.status})` : fallbackMsg;
+    },
+
+    // ==========================================
+    // 本地文件恢复解包（支持明文 / 云端加密压缩 / .gz / Gist 多分片）
+    // ==========================================
+    async _readLocalFileBytes(file) {
+        if (file && typeof file.arrayBuffer === 'function') {
+            return new Uint8Array(await file.arrayBuffer());
+        }
+        return await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(new Uint8Array(e.target.result));
+            reader.onerror = () => reject(new Error(`文件读取失败：${file?.name || '未知文件'}`));
+            reader.readAsArrayBuffer(file);
+        });
+    },
+
+    async _readLocalBackupFileItem(file) {
+        const rawBytes = await this._readLocalFileBytes(file);
+        let textBytes = rawBytes;
+        // ★ 兼容从 VPS 服务器磁盘直接下载的 .gz 压缩备份（Gzip 魔数 0x1f 0x8b）。
+        if (rawBytes.byteLength >= 2 && rawBytes[0] === 0x1f && rawBytes[1] === 0x8b) {
+            textBytes = await this._decompressBackupBytes(rawBytes, 'gzip');
+        }
+        const text = new TextDecoder('utf-8').decode(textBytes).replace(/^\uFEFF/, '');
+        return {
+            name: String(file?.name || '').trim(),
+            rawByteLength: rawBytes.byteLength,
+            text
+        };
+    },
+
+    _findSelectedBackupItem(items, expectedName) {
+        const target = String(expectedName || '').trim();
+        if (!target) return null;
+        return items.find(item => item.name === target)
+            || items.find(item => item.name.toLowerCase() === target.toLowerCase())
+            || null;
+    },
+
+    _isGistChunkManifestObject(obj) {
+        return Boolean(
+            obj
+            && typeof obj === 'object'
+            && obj.app === 'TeleWindy'
+            && obj.format === 'chunked-gist-backup'
+            && Array.isArray(obj.files)
+        );
+    },
+
+    _assembleLocalChunkedGistBackup(manifest, items) {
+        const missingFiles = [];
+        const parts = [];
+
+        for (const fileName of manifest.files) {
+            const matched = this._findSelectedBackupItem(items, fileName);
+            if (!matched) {
+                missingFiles.push(fileName);
+            } else {
+                parts.push(matched.text);
+            }
+        }
+
+        if (missingFiles.length > 0) {
+            throw new Error(`检测到 Gist 分片备份，缺少分片文件：${missingFiles.join('、')}。请全选清单和所有分片一起导入`);
+        }
+
+        const contentText = parts.join('');
+        const contentSize = new Blob([contentText]).size;
+        if (manifest.total_length && contentText.length !== manifest.total_length) {
+            throw new Error('Gist 分片长度校验失败，请确认所有分片来自同一次备份');
+        }
+        if (manifest.total_size && contentSize !== manifest.total_size) {
+            throw new Error('Gist 分片体积校验失败，请确认所有分片来自同一次备份');
+        }
+
+        try {
+            return JSON.parse(contentText);
+        } catch (_) {
+            throw new Error('Gist 分片拼合后不是有效的 JSON 备份');
+        }
+    },
+
+    async resolveLocalBackupFiles(fileList) {
+        const files = Array.from(fileList || []).filter(Boolean);
+        if (files.length === 0) return null;
+
+        const items = [];
+        let totalInputBytes = 0;
+        for (const file of files) {
+            const item = await this._readLocalBackupFileItem(file);
+            totalInputBytes += item.rawByteLength;
+            items.push(item);
+        }
+
+        let backupJson = null;
+
+        if (items.length > 1) {
+            // ★ 多文件导入专用于 GitHub Gist Download ZIP 解压后的“manifest + part-*”全选拼合。
+            let manifestObj = null;
+            const manifestByName = this._findSelectedBackupItem(items, this.gistManifestFileName);
+            if (manifestByName) {
+                try {
+                    const parsed = JSON.parse(manifestByName.text);
+                    if (this._isGistChunkManifestObject(parsed)) manifestObj = parsed;
+                } catch (_) {}
+            }
+
+            if (!manifestObj) {
+                for (const item of items) {
+                    try {
+                        const parsed = JSON.parse(item.text);
+                        if (this._isGistChunkManifestObject(parsed)) {
+                            manifestObj = parsed;
+                            break;
+                        }
+                    } catch (_) {}
+                }
+            }
+
+            if (!manifestObj) {
+                const hasPartFile = items.some(item => item.name.startsWith(this.gistChunkFilePrefix));
+                if (hasPartFile) {
+                    throw new Error(`检测到 Gist 分片文件，缺少清单 ${this.gistManifestFileName}，请全选清单和所有 part 文件一起导入`);
+                }
+                throw new Error('一次只能导入 1 个备份文件（Gist 分片备份请同时全选 manifest 和所有 part 文件）');
+            }
+
+            backupJson = this._assembleLocalChunkedGistBackup(manifestObj, items);
+        } else {
+            const single = items[0];
+            let parsed = null;
+            try {
+                parsed = JSON.parse(single.text);
+            } catch (_) {
+                if (single.name.startsWith(this.gistChunkFilePrefix)) {
+                    throw new Error(`这是 Gist 分片备份的一部分（${single.name}），请把 ${this.gistManifestFileName} 和所有 part 文件一起全选导入`);
+                }
+                throw new Error('备份文件不是有效的 JSON 格式');
+            }
+
+            if (this._isGistChunkManifestObject(parsed)) {
+                throw new Error(`这是 Gist 分片备份的清单文件，请把清单和所有 ${this.gistChunkFilePrefix}*.txt 分片文件一起全选导入`);
+            }
+            backupJson = parsed;
+        }
+
+        // ★ 云端下载的备份带有 AES-GCM 加密与 Gzip 压缩；复用站内同步主密码弹窗解密并解压。
+        const unlocked = backupJson?.encrypted === true
+            ? await this._decryptCloudBackup(backupJson, '从文件恢复')
+            : backupJson;
+
+        const data = this._unwrapBackup(unlocked);
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            throw new Error('导入失败：备份格式不正确');
+        }
+
+        // 与云端恢复保持一致：解开旧混淆格式的 GIST_TOKEN。
+        if (data.settings && typeof data.settings === 'object' && data.settings.GIST_TOKEN) {
+            data.settings = {
+                ...data.settings,
+                GIST_TOKEN: this._unmaskToken(data.settings.GIST_TOKEN)
+            };
+        }
+
+        const decodedBytes = new Blob([JSON.stringify(data)]).size;
+        return {
+            data,
+            encrypted: backupJson?.encrypted === true,
+            chunked: items.length > 1,
+            totalInputBytes,
+            decodedBytes
+        };
     },
 
     // --- 逻辑补充：混淆工具 (防GitHub扫描) ---
@@ -583,11 +976,12 @@ const CloudSync = {
     // 1. 自定义服务器上传
     async _uploadToCustom() {
         const password = this.getAuth();
+        if (!password) return;
         const url = this.els.urlInput.value.trim();
         if (!url) return this.showStatus('请输入服务器地址', true);
 
         localStorage.setItem('SYNC_CUSTOM_URL', url);
-        this.showStatus('正在上传到私有云...');
+        this.showStatus('正在准备备份数据...');
 
         try {
             const payload = await this._preparePayload();
@@ -596,19 +990,27 @@ const CloudSync = {
             const payloadSize = this._formatBackupUploadStatus(payload, payloadText);
             this.showStatus(`正在上传到私有云... 备份体积 ${payloadSize}`);
 
-            const res = await fetch(url, {
+            const res = await this._uploadTextWithProgress({
+                url,
                 method: 'POST',
-                headers: { 
-                    'Authorization': `Bearer ${password}`, 
-                    'Content-Type': 'application/json' 
+                headers: {
+                    'Authorization': `Bearer ${password}`,
+                    'Content-Type': 'application/json'
                 },
-                body: payloadText
+                bodyText: payloadText,
+                onProgressText: (progressText) => {
+                    this.showUploadProgress(progressText, `正在上传: ${progressText}`);
+                },
+                onUploadComplete: (totalBytes) => {
+                    const totalShort = this._formatCompactBytes(totalBytes, totalBytes);
+                    this.showUploadProgress(`${totalShort} / ${totalShort}, 等待服务器响应...`, `正在上传: ${totalShort} / ${totalShort}...`);
+                }
             });
 
             if (res.ok) {
                 this.showStatus('私有云同步成功！' + new Date().toLocaleTimeString());
             } else {
-                throw new Error((await res.json()).error || '上传失败');
+                throw new Error(await this._extractErrorMessage(res, '上传失败'));
             }
         } catch (e) {
             this.showStatus(e.message, true);
@@ -618,32 +1020,42 @@ const CloudSync = {
     // 2. 自定义服务器下载
     async _fetchFromCustom(password) {
         const url = this.els.urlInput.value.trim();
-        this.showStatus('正在从私有云拉取...');
+        if (!url) throw new Error('请输入服务器地址');
+        this.showStatus('正在连接私有云...');
         const startedAt = Date.now();
         const res = await fetch(url, {
             method: 'GET',
             headers: { 'Authorization': `Bearer ${password}` }
         });
-        if (!res.ok) throw new Error('拉取失败');
+        if (!res.ok) throw new Error(await this._extractErrorMessage(res, '拉取失败'));
 
-        // ★ 恢复卡住时先分清是下载慢，还是下载完以后手机解析大 JSON 慢。
-        const text = await res.text();
+        // ★ 流式读取实时展示已下载体积与网速，区分“跨境下载慢”和“下载后本地解析慢”。
+        const text = await this._readResponseTextWithProgress(res, (progressText) => {
+            this.showPullProgress(progressText);
+        });
         const sizeText = this._formatBackupSize(new Blob([text]).size);
         const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
         this.showStatus(`私有云已下载 ${sizeText}，耗时 ${seconds}s，正在解析...`);
         return JSON.parse(text);
     },
 
-    _readGistFileContent(file, token = '') {
+    async _readGistFileContent(file, token = '', progressOptions = null) {
         // Gist API 大文件会 truncated；分片恢复和旧版单文件恢复统一从这里兜底读取 raw_url。
         if (!file) throw new Error('Gist 备份文件不存在');
         if (file.truncated && file.raw_url) {
-            return fetch(file.raw_url).then(res => {
-                if (!res.ok) throw new Error('读取 Gist 原始文件失败');
-                return res.text();
-            });
+            const res = await fetch(file.raw_url);
+            if (!res.ok) throw new Error('读取 Gist 原始文件失败');
+            if (progressOptions && typeof progressOptions.onProgressText === 'function') {
+                return await this._readResponseTextWithProgress(res, progressOptions.onProgressText, progressOptions);
+            }
+            return await res.text();
         }
-        return Promise.resolve(file.content || '');
+        const inlineContent = file.content || '';
+        if (progressOptions && progressOptions.tracker) {
+            const inlineBytes = new Blob([inlineContent]).size;
+            progressOptions.tracker.report((progressOptions.initialLoadedBytes || 0) + inlineBytes);
+        }
+        return inlineContent;
     },
 
     _isTeleWindyGistBackupFile(fileName) {
@@ -713,12 +1125,26 @@ const CloudSync = {
             throw new Error('Gist 分片备份清单格式不正确');
         }
 
+        const totalSize = Math.max(0, Number(manifest.total_size) || 0);
+        const tracker = this._createTransferTracker(totalSize, (progressText) => {
+            this.showPullProgress(progressText);
+        });
+
         const parts = [];
+        let loadedBytes = 0;
         for (const fileName of manifest.files) {
             const partFile = gist.files[fileName];
             if (!partFile) throw new Error(`Gist 备份分片缺失：${fileName}`);
-            parts.push(await this._readGistFileContent(partFile, token));
+            const partText = await this._readGistFileContent(partFile, token, {
+                knownTotalBytes: totalSize,
+                initialLoadedBytes: loadedBytes,
+                tracker,
+                onProgressText: (progressText) => this.showPullProgress(progressText)
+            });
+            parts.push(partText);
+            loadedBytes += new Blob([partText]).size;
         }
+        tracker.report(loadedBytes, true);
 
         const contentText = parts.join('');
         const contentSize = new Blob([contentText]).size;
@@ -733,6 +1159,7 @@ const CloudSync = {
     // 3. Gist 上传
     async _uploadToGist() {
         const token = this.getAuth();
+        if (!token) return;
         const gistId = this.els.gistIdInput.value.trim();
         this.showStatus('正在连接 GitHub...');
 
@@ -758,13 +1185,21 @@ const CloudSync = {
             }
 
             const gistPayloadText = JSON.stringify(payload);
-            const res = await fetch(url, {
-                method: method,
-                headers: { 
-                    Authorization: `token ${token}`, 
-                    'Content-Type': 'application/json' 
+            const res = await this._uploadTextWithProgress({
+                url,
+                method,
+                headers: {
+                    Authorization: `token ${token}`,
+                    'Content-Type': 'application/json'
                 },
-                body: gistPayloadText
+                bodyText: gistPayloadText,
+                onProgressText: (progressText) => {
+                    this.showUploadProgress(progressText, `正在上传: ${progressText}`);
+                },
+                onUploadComplete: (totalBytes) => {
+                    const totalShort = this._formatCompactBytes(totalBytes, totalBytes);
+                    this.showUploadProgress(`${totalShort} / ${totalShort}, 等待 GitHub 响应...`, `正在上传: ${totalShort} / ${totalShort}...`);
+                }
             });
 
             if (res.ok) {
@@ -775,7 +1210,7 @@ const CloudSync = {
                 }
                 this.showStatus(`GitHub 同步成功！${chunkText} ` + new Date().toLocaleTimeString());
             } else {
-                throw new Error('Gist 请求失败');
+                throw new Error(await this._extractErrorMessage(res, 'Gist 请求失败'));
             }
         } catch (e) {
             this.showStatus(e.message, true);
@@ -790,12 +1225,15 @@ const CloudSync = {
         const json = await this._fetchGist(token, gistId);
 
         if (json.files[this.gistManifestFileName]) {
-            this.showStatus('正在拼合 GitHub 分片备份...');
             return await this._parseChunkedGistBackup(json, token);
         }
 
         const file = json.files[this.gistSingleFileName];
-        const content = await this._readGistFileContent(file, token);
+        const knownSize = Math.max(0, Number(file?.size) || 0);
+        const content = await this._readGistFileContent(file, token, {
+            knownTotalBytes: knownSize,
+            onProgressText: (progressText) => this.showPullProgress(progressText)
+        });
         return JSON.parse(content);
     }
 };

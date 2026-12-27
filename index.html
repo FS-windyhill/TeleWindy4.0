@@ -17,8 +17,8 @@
     <!-- ★ KaTeX 的脚本、样式和字体随同一官方版本更新；版本参数让旧页面缓存及时失效。 -->
     <link rel="stylesheet" href="./vendor/katex/katex.min.css?v=0.19.1">
 
-    <!-- ★ TO DO 打勾交互与导入导出弹窗样式更新，版本参数避免 PWA 沿用旧样式。 -->
-    <link rel="stylesheet" href="./style.css?v=20261217-todo-check-fix">
+    <!-- ★ 语音输入按钮改为右上角锚定防误触，版本参数避免 PWA 沿用旧样式。 -->
+    <link rel="stylesheet" href="./style.css?v=20261227-voice-btn-top">
 </head>
 <body>
 
@@ -3237,10 +3237,10 @@
                             <span>导出配置（下载 .json 文件）</span>
                         </div>
 
-                        <!-- 导入按钮 (通过 hidden input 实现) -->
+                        <!-- 导入按钮 (通过 hidden input 实现，支持明文 JSON、云端加密压缩包、.gz 及 Gist 多分片文件) -->
                         <label class="main-option" style="justify-content: center; font-weight: 500; cursor: pointer;">
                             <span>从文件恢复配置</span>
-                            <input type="file" id="file" accept=".json,application/json" 
+                            <input type="file" id="file" multiple accept=".json,.gz,.txt,application/json,application/gzip,application/x-gzip,text/plain" 
                                 style="display: none;" onchange="importData(this)">
                         </label>
                     </div>
@@ -3327,6 +3327,8 @@
                         <div id="gist-status" class="gist-status">
                             准备就绪
                         </div>
+                        <!-- ★ 上传时在第二行单独展示实时进度与网速，不挤占第一行的原始/压缩体积详情。 -->
+                        <div id="gist-progress" class="gist-progress hidden" aria-live="polite"></div>
                     </div>
 
                 </div>
@@ -3719,7 +3721,7 @@
     <script src="./js/frontend-usage.js?v=20261209-duration-1"></script>
     <script src="./js/usage-stats.js?v=20261209-duration-2"></script>
     <script src="./js/world-info.js"></script>
-    <script src="./js/cloud-sync.js?v=20261129-backup-security-1"></script>
+    <script src="./js/cloud-sync.js?v=20261227-sync-progress"></script>
     <script src="./js/history-visibility.js?v=20261210-image-bubbles-2"></script>
     <script src="./js/offline-chat.js?v=20261029-offline-1"></script>
     <!-- ★ 电话独立管理临时会话与音频，不把电话模式写入角色持久化字段。 -->
@@ -3753,7 +3755,7 @@
     <script src="./js/forum-model.js?v=20261214-forum-actions"></script>
     <script src="./js/forum-context.js?v=20261214-forum-activity"></script>
     <script src="./js/forum.js?v=20261214-forum-activity"></script>
-    <script src="./script.js?v=20261217-todo-check-fix"></script>
+    <script src="./script.js?v=20261227-sync-progress"></script>
 <script>
     document.getElementById('usage-entry').addEventListener('click', () => UsageStats.open().catch(console.warn));
     document.getElementById('usage-entry').addEventListener('keydown', e => { if(e.key === 'Enter' || e.key === ' ') { e.preventDefault(); UsageStats.open().catch(console.warn); } });

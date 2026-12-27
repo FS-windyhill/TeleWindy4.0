@@ -251,7 +251,7 @@ body.dark-mode .chat-header-avatar {
     border-radius: 0;
 }
 
-/* ★ 线上/线下共用的语音入口贴在输入框右下角；预留右内边距，文字不会压到按钮。 */
+/* ★ 线上/线下共用的语音入口：单行时右侧垂直居中，多行增高后锚定在右上角（第一行右侧），避开末行光标热区防误触；预留右内边距，文字不会压到按钮。 */
 .chat-voice-composer {
     position: relative;
     flex: 1 1 0;
@@ -269,7 +269,8 @@ body.dark-mode .chat-header-avatar {
 .chat-voice-button {
     position: absolute;
     inset-inline-end: 4px;
-    bottom: 5.5px;
+    /* ★ 1 行高度与按钮高度差的一半为 5.5px；用 top 锚定保证单行居中不变、增高后停在右上角。 */
+    top: 5.5px;
     display: grid;
     place-items: center;
     width: calc(1.3rem + 3px);
@@ -2131,7 +2132,21 @@ button#gist-find{
     padding-top: 5px;
     font-size: 13px;
     color: #555;
-    line-height: 1;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ★ 上传进度副行：仅在上传传输期间展示，使用表格等宽数字避免数字跳动时排版抖动。 */
+.gist-progress {
+    padding-top: 4px;
+    font-size: 12.5px;
+    line-height: 1.25;
+    color: #3ec444;
+    font-variant-numeric: tabular-nums;
+}
+
+.gist-progress.hidden {
+    display: none;
 }
 
 /* 成功/错误状态（可选，你 JS 里可以加 class） */
@@ -12236,6 +12251,7 @@ body.dark-mode .desktop-todo-empty {
     text-overflow: ellipsis;
     white-space: nowrap;
     text-align: center;
+    font-variant-numeric: tabular-nums;
 }
 
 .desktop-sync-text.status-success {

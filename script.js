@@ -652,7 +652,7 @@
 //   - formatTimestamp(): 为聊天消息生成标准时间戳，格式为 YYYY-MM-DD HH:MM
 //   - formatTimeForMoments(ts): 为朋友圈（朋友圈）动态生成友好的时间显示格式，如 "1月20日 14:30"
 //   - window.exportData(): 全局函数，异步导出所有应用程序数据（联系人、设置、世界书、朋友圈等）为JSON备份文件并触发下载
-//   - window.importData(input): 全局函数，从用户选择的JSON备份文件中导入并恢复所有数据，包含数据完整性检查和容量警告
+//   - window.importData(input): 全局函数，从本地备份文件（兼容明文 JSON、云端加密压缩包、.gz 及 Gist 多分片）导入并恢复数据
 //   - parseCustomMarkdown(text): 终极Markdown解析器，支持数学公式（KaTeX）、表格容器化包装、引用处理，并通过DOMPurify进行安全过滤
 //   - cleanMarkdownForCopy(text): 纯文本清洗函数，用于复制操作时移除Markdown格式符号、引用标记和数学公式定界符
 //   - window.onload: 页面加载完成后的启动入口，调用 App.init() 初始化整个应用程序
@@ -4778,7 +4778,7 @@ const UI = {
         this.els.rerollBtn.disabled = !canReroll || !!isLoading;
     },
 
-    // ★ 同步碳基大模型半透明身份切换栏、输入框提示、发图预览叠放与 Reroll 置灰状态。
+    // ★ 同步碳基大模型半透明身份切换栏、发图预览叠放与 Reroll 置灰状态。
     syncCarbonSpeakerBar(contact) {
         const isCarbon = !!(typeof App !== 'undefined' && App.isCarbonLlmContact?.(contact));
         const viewChat = this.els.viewChat || document.getElementById('view-chat');
@@ -4809,12 +4809,8 @@ const UI = {
                 userBtn.classList.toggle('is-active', !isCharActive);
                 userBtn.setAttribute('aria-pressed', !isCharActive ? 'true' : 'false');
             }
-            if (this.els.input) {
-                this.els.input.placeholder = isCharActive
-                    ? `替「${displayName}」说点什么...`
-                    : '以「我」的身份说点什么...';
-            }
-        } else if (this.els.input) {
+        }
+        if (this.els.input) {
             this.els.input.placeholder = '说点什么...';
         }
 
@@ -6000,8 +5996,12 @@ const App = {
         const sourceEl = document.getElementById('gist-status');
         if (!textEl) return;
 
-        const text = (sourceEl?.textContent || '').trim();
-        const isReadyText = text === '准备就绪';
+        // ★ 上传期间设置页分两行显示（体积详情 + 实时进度），桌面卡片单行优先展示 CloudSync 的紧凑进度文案。
+        const overrideText = (typeof CloudSync !== 'undefined' && typeof CloudSync.desktopStatusOverride === 'string')
+            ? CloudSync.desktopStatusOverride.trim()
+            : '';
+        const text = overrideText || (sourceEl?.textContent || '').trim();
+        const isReadyText = !overrideText && text === '准备就绪';
         textEl.textContent = text || 'SYNC - 云端同步';
         textEl.className = 'desktop-sync-text';
 
@@ -20265,73 +20265,79 @@ window.exportData = async () => {
 
 
 
-window.importData = (input) => {
-    if (!input.files || !input.files[0]) return;
+window.importData = async (input) => {
+    if (!input.files || input.files.length === 0) return;
 
-    const file = input.files[0];
-    
-    if (!confirm('【警告】\n恢复将清空当前所有数据！\n\n确定继续吗？')) {
-        input.value = '';
-        return;
-    }
-
-    const reader = new FileReader();
-
-    reader.onload = async (e) => {
-        try {
-            // ★ 备份可能包含聊天和密钥，不把文件片段或解密数据送进控制台。
-            const jsonStr = e.target.result;
-            const json = JSON.parse(jsonStr);
-
-            // 这里按备份文件体积判断是否提醒；IndexedDB 没有 localStorage 的 5MB 硬限制。
-            // jsonStr.length * 2 只是 JS 字符串内存粗估，留给调试大文件导入时参考。
-            const backupSize = file.size || new Blob([jsonStr]).size;
-            const estimatedMemorySize = jsonStr.length * 2;
-            const largeBackupLimit = 30 * 1024 * 1024;
-
-            console.log(`备份文件体积: ${(backupSize / 1024 / 1024).toFixed(2)} MB`);
-            console.log(`预计 JS 字符串内存占用: ${(estimatedMemorySize / 1024 / 1024).toFixed(2)} MB`);
-
-            if (backupSize > largeBackupLimit) {
-                alert(
-                    `【提示】\n备份文件约 ${(backupSize / 1024 / 1024).toFixed(2)} MB。\n` +
-                    `数据会写入 IndexedDB，但手机浏览器仍可能因为内存或存储配额恢复失败。\n\n将继续尝试导入。`
-                );
-            }
-
-            // 关键：不要在这里 localStorage.clear()
-            // 关键：必须 await，等 IndexedDB 真写完再刷新
-            await Storage.importFromBackup(json);
-
-            alert('✅ 恢复成功！页面将刷新');
-            input.value = '';
-            location.reload();
-
-        } catch (err) {
-
-            if (err.name === 'QuotaExceededError' || err.message.toLowerCase().includes('quota')) {
-                alert(
-                    '❌ 恢复失败：存储空间不足！\n\n' +
-                    '原因：你的备份数据可能太大。\n\n' +
-                    '解决方法：\n' +
-                    '1. 请在电脑端导入此备份。\n' +
-                    '2. 删除一些带图片的对话或长对话。\n' +
-                    '3. 重新导出后再发给手机。'
-                );
-            } else {
-                alert('❌ 恢复失败：\n' + err.message);
-            }
-
-            input.value = '';
+    try {
+        // ★ 先在内存中完成文件读取、Gist 分片拼合与云备份主密码解密解压；密码错误或取消时不会误触清库确认。
+        let resolved = null;
+        if (typeof CloudSync !== 'undefined' && typeof CloudSync.resolveLocalBackupFiles === 'function') {
+            resolved = await CloudSync.resolveLocalBackupFiles(input.files);
+        } else {
+            const text = await input.files[0].text();
+            const json = JSON.parse(text);
+            resolved = {
+                data: json,
+                totalInputBytes: input.files[0].size || new Blob([text]).size,
+                decodedBytes: new Blob([text]).size
+            };
         }
-    };
 
-    reader.onerror = () => {
-        alert('❌ 文件读取失败');
+        if (!resolved || !resolved.data) {
+            input.value = '';
+            return;
+        }
+
+        if (!confirm('【警告】\n恢复将清空当前所有数据！\n\n确定继续吗？')) {
+            input.value = '';
+            return;
+        }
+
+        // ★ 云端压缩备份原文件可能很小、解压后较大，这里取原始输入与解压后体积的较大值来做大包预警。
+        const backupSize = Math.max(resolved.totalInputBytes || 0, resolved.decodedBytes || 0);
+        const estimatedMemorySize = (resolved.decodedBytes || backupSize) * 2;
+        const largeBackupLimit = 30 * 1024 * 1024;
+
+        console.log(`备份文件体积: ${(backupSize / 1024 / 1024).toFixed(2)} MB`);
+        console.log(`预计 JS 字符串内存占用: ${(estimatedMemorySize / 1024 / 1024).toFixed(2)} MB`);
+
+        if (backupSize > largeBackupLimit) {
+            alert(
+                `【提示】\n备份解压后体积约 ${(backupSize / 1024 / 1024).toFixed(2)} MB。\n` +
+                `数据会写入 IndexedDB，但手机浏览器仍可能因为内存或存储配额恢复失败。\n\n将继续尝试导入。`
+            );
+        }
+
+        // 关键：不要在这里 localStorage.clear()
+        // 关键：必须 await，等 IndexedDB 真写完再刷新
+        await Storage.importFromBackup(resolved.data);
+
+        alert('✅ 恢复成功！页面将刷新');
         input.value = '';
-    };
+        location.reload();
 
-    reader.readAsText(file);
+    } catch (err) {
+        // 用户在同步主密码弹窗主动点取消时静默收起，不额外弹报错框打扰。
+        if (err && (err.isUserCancelled || String(err.message || '').startsWith('已取消：'))) {
+            input.value = '';
+            return;
+        }
+
+        if (err.name === 'QuotaExceededError' || String(err.message || '').toLowerCase().includes('quota')) {
+            alert(
+                '❌ 恢复失败：存储空间不足！\n\n' +
+                '原因：你的备份数据可能太大。\n\n' +
+                '解决方法：\n' +
+                '1. 请在电脑端导入此备份。\n' +
+                '2. 删除一些带图片的对话或长对话。\n' +
+                '3. 重新导出后再发给手机。'
+            );
+        } else {
+            alert('❌ 恢复失败：\n' + (err?.message || '未知错误'));
+        }
+
+        input.value = '';
+    }
 };
 
 
