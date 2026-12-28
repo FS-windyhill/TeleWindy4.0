@@ -238,8 +238,9 @@
 //   - countdownMode: 倒数日页面当前查看 down 或 up
 //   - todoPlanMonthPicker / countdownMonthPicker: 年月快选面板的临时年份月份
 //   - desktopClockTimer: 桌面时间小组件的分钟级刷新定时器
-//   - desktopLastDateKey: 桌面上次渲染日期，用于跨 24 点后刷新天气和热力图
-//   - desktopActivity: 桌面请求次数热力图运行时缓存
+//   - desktopLastDateKey: 桌面上次渲染日期，用于跨 24 点后刷新天气、倒数日和热力图
+//   - desktopActivityRenderedDate: 当前页面热力图 91 格 DOM 对应的日历日期（仅放内存，不落盘）
+//   - desktopActivity: 桌面互动日志热力图运行时缓存（独立存储于 DESKTOP_ACTIVITY_KEY）
 //   - currentMainView: 当前所在主入口，取 desktop / contact-list / explore
 //   - returnViewByPage: 二级页面返回来源映射，避免返回按钮写死目标页
 //   - chatMode: 聊天显示模式，normal 或 jump
@@ -256,6 +257,7 @@
 //   - open(): 打开 IndexedDB 数据库，并在首次创建或升级时创建 objectStore
 //   - get(key): 根据 key 从 IndexedDB 读取数据
 //   - set(key, value): 将 value 写入 IndexedDB 指定 key
+//   - addDesktopActivity(key, dateKey, delta): 同一事务内原子累加桌面每日互动次数
 //   - remove(key): 删除 IndexedDB 中指定 key 的数据
 //   - clear(): 清空 IndexedDB 当前 store 的全部数据
 //   - exportAll(): 使用游标遍历并导出 IndexedDB 中所有 key-value 数据，用于备份
@@ -653,6 +655,8 @@
 //   - formatTimeForMoments(ts): 为朋友圈（朋友圈）动态生成友好的时间显示格式，如 "1月20日 14:30"
 //   - window.exportData(): 全局函数，异步导出所有应用程序数据（联系人、设置、世界书、朋友圈等）为JSON备份文件并触发下载
 //   - window.importData(input): 全局函数，从本地备份文件（兼容明文 JSON、云端加密压缩包、.gz 及 Gist 多分片）导入并恢复数据
+//   - window.importSettingsOnlyData(input): 全局函数，仅从本地备份文件恢复设置、全部预设与桌面互动日志（完整保留现有聊天与记忆等交互数据）
+//   - window.importInteractionOnlyData(input): 全局函数，仅从本地备份文件恢复聊天、记忆、心笺、心迹、论坛、世界书等交互数据（完整保留现有全局设置与预设）
 //   - parseCustomMarkdown(text): 终极Markdown解析器，支持数学公式（KaTeX）、表格容器化包装、引用处理，并通过DOMPurify进行安全过滤
 //   - cleanMarkdownForCopy(text): 纯文本清洗函数，用于复制操作时移除Markdown格式符号、引用标记和数学公式定界符
 //   - window.onload: 页面加载完成后的启动入口，调用 App.init() 初始化整个应用程序
@@ -747,11 +751,12 @@ const STATE = {
     countdownMode: 'down',
 
     // ★★★★★ 桌面 START：桌面小组件运行态 ★★★★★
-    // 这些只是前端运行时状态；真正要持久化的桌面签名和请求日历放在 settings 里。
+    // 这些只是前端运行时状态；桌面签名保存在 settings，互动日志独立保存在 DESKTOP_ACTIVITY_KEY。
     desktopClockTimer: null,
     desktopTodoRefreshTimer: null,
     desktopLastDateKey: '',
-    desktopActivity: { days: {}, lastRenderDate: '' },
+    desktopActivityRenderedDate: '',
+    desktopActivity: { days: {} },
     currentMainView: 'desktop',
     returnViewByPage: {},
     // ★★★★★ 桌面 END：桌面小组件运行态 ★★★★★
@@ -1760,12 +1765,11 @@ const API = {
     // ============================================================
 
     // ★★★★★ 桌面 START：互动日志统计 ★★★★★
-    // 这里只记录用户与 AI 的互动请求；番茄钟、自动发朋友圈、角色日程和角色记忆由调用方明确跳过。
+    // 这里只记录用户与角色的互动轮次；番茄钟、自动发朋友圈、角色日程和角色记忆由调用方明确跳过。
     recordDesktopInteractionCount() {
-        const settings = STATE.settings || {};
-        const activity = settings.DESKTOP_ACTIVITY && typeof settings.DESKTOP_ACTIVITY === 'object'
-            ? settings.DESKTOP_ACTIVITY
-            : { days: {}, lastRenderDate: '' };
+        const activity = STATE.desktopActivity && typeof STATE.desktopActivity === 'object'
+            ? STATE.desktopActivity
+            : { days: {} };
         if (!activity.days || typeof activity.days !== 'object') activity.days = {};
 
         const dateKey = (typeof TodoContext !== 'undefined' && TodoContext.getTodayKey)
@@ -1773,7 +1777,6 @@ const API = {
             : new Date().toISOString().slice(0, 10);
 
         activity.days[dateKey] = Number(activity.days[dateKey] || 0) + 1;
-        settings.DESKTOP_ACTIVITY = activity;
         STATE.desktopActivity = activity;
 
         if (STATE.currentMainView === 'desktop'
@@ -1782,9 +1785,17 @@ const API = {
             App.renderDesktopActivityToday(activity, dateKey);
         }
 
-        // 统计数据轻量写入 settings；不触发桌面重绘，保持发送链路安静。
-        if (typeof Storage !== 'undefined' && Storage.saveSettings) {
-            Storage.saveSettings().catch(error => console.warn('[Desktop] interaction activity save failed:', error));
+        // ★ 独立写入几 KB 的互动日志 key（同事务原子 +1），不再整包覆盖 STATE.settings，杜绝多窗口丢数据。
+        if (typeof Storage !== 'undefined' && typeof Storage.incrementDesktopActivity === 'function') {
+            Storage.incrementDesktopActivity(dateKey, 1)
+                .then(latest => {
+                    if (STATE.currentMainView === 'desktop'
+                        && typeof App !== 'undefined'
+                        && typeof App.renderDesktopActivityToday === 'function') {
+                        App.renderDesktopActivityToday(latest || STATE.desktopActivity, dateKey);
+                    }
+                })
+                .catch(error => console.warn('[Desktop] interaction activity save failed:', error));
         }
     },
     // ★★★★★ 桌面 END：互动日志统计 ★★★★★
@@ -5236,6 +5247,7 @@ const App = {
 
                     // ★ 碳基大模型纯识图后台任务：只往原气泡补写 image_description 并记录视觉账单，不插入 AI 回复气泡。
                     if (pending.context?.scope === 'carbon_vision') {
+                        let visionSaveConflicted = false;
                         if (job.status === 'done') {
                             if (typeof UsageStats !== 'undefined' && typeof UsageStats.recordVisionOnlyJob === 'function') {
                                 UsageStats.recordVisionOnlyJob({ ...job, jobId: pending.jobId });
@@ -5244,8 +5256,10 @@ const App = {
                             const targetMsg = contact?.history?.find(msg => msg?.messageId === pending.context.messageId);
                             if (targetMsg && job.image_description) {
                                 ChatBubbles.setImageDescriptions(targetMsg, job.image_description);
-                                await Storage.saveContacts();
-                                if (targetMsg.isImageExpired && this.isViewingContactChat(contact.id)) {
+                                const visionSaveRes = await Storage.saveContacts();
+                                if (visionSaveRes?.conflict) {
+                                    visionSaveConflicted = true;
+                                } else if (targetMsg.isImageExpired && this.isViewingContactChat(contact.id)) {
                                     UI.renderChatHistory(contact, false, true);
                                 }
                             }
@@ -5254,6 +5268,10 @@ const App = {
                             if (typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
                                 Toast.show('后台识图未完成，原图已保留', { icon: 'triangle-exclamation-point', duration: 2200 });
                             }
+                        }
+                        if (visionSaveConflicted) {
+                            hasRunningJob = true;
+                            continue;
                         }
                         await API.deleteChatJob(pending.backendUrl, pending.jobId, pending.token);
                         API.forgetPendingJob(pending.jobId);
@@ -5265,7 +5283,11 @@ const App = {
                         const contact = STATE.contacts.find(item => item.id === pending.contactId);
                         try {
                             if (job.status === 'done') {
-                                await ProactiveMessages.applyRerollResult(contact, pending.context, job.result, pending.jobId);
+                                const rerollOutcome = await ProactiveMessages.applyRerollResult(contact, pending.context, job.result, pending.jobId);
+                                if (rerollOutcome === 'conflict') {
+                                    hasRunningJob = true;
+                                    continue;
+                                }
                             } else if (job.status === 'failed') {
                                 await ProactiveMessages.clearReroll(contact, pending.context);
                                 API.markPendingJobFailed(pending.jobId, job.error || '主动消息重生成失败');
@@ -5288,9 +5310,17 @@ const App = {
                     if (pending.context && pending.context.scope === 'moments') {
                         if (job.status === 'done') {
                             const applied = await this.applyAsyncMomentJob(pending.context, job, pending.jobId);
+                            if (applied) {
+                                // ★ 必须等本地心迹成功落库（且未被版本锁拦截）后再删除远端任务，防止旧页面误删 Worker 待取回评论。
+                                const momentSaveRes = await Storage.saveMoments();
+                                if (momentSaveRes?.conflict) {
+                                    this.renderMomentsUI();
+                                    hasRunningJob = true;
+                                    continue;
+                                }
+                            }
                             await API.deleteChatJob(pending.backendUrl, pending.jobId, pending.token);
                             API.forgetPendingJob(pending.jobId);
-                            if (applied) await Storage.saveMoments();
                             this.renderMomentsUI();
                             if (applied && !['regenerate_comment', 'generate_character_moment', 'regenerate_character_moment'].includes(pending.context.type)) {
                                 this.showMomentReplyNotice(pending.context.charId);
@@ -5437,15 +5467,26 @@ const App = {
                             this.markContactIncomingMessage(contact, { notice: !alreadySaved });
                         }
 
-                        // ★ 本地成功落库后才确认并删除服务端结果，保存失败恢复内存，允许完整重试。
+                        // ★ 本地成功落库（且未被版本世代锁拦截）后才确认并删除服务端结果；
+                        //   若旧页面因版本落后被拦截，底层已将最新联系人拉回本页内存，保留 Worker 任务供下一拍在新状态上安全取回。
+                        let chatSaveRes = null;
                         try {
-                            await Storage.saveContacts();
+                            chatSaveRes = await Storage.saveContacts();
                         } catch (saveError) {
                             targetHistory.splice(0, targetHistory.length, ...previousHistory);
                             Object.assign(contact, previousRounds);
                             if (offlineTargeted && this.isOfflineChatOpen(contact.id)) UI.renderOfflineChatHistory(contact);
                             else if (this.isViewingContactChat(contact.id)) UI.renderChatHistory(contact);
                             throw saveError;
+                        }
+                        if (chatSaveRes?.conflict) {
+                            const refreshedContact = STATE.contacts.find(c => c.id === pending.contactId);
+                            if (refreshedContact) {
+                                if (offlineTargeted && this.isOfflineChatOpen(refreshedContact.id)) UI.renderOfflineChatHistory(refreshedContact);
+                                else if (this.isViewingContactChat(refreshedContact.id)) UI.renderChatHistory(refreshedContact);
+                            }
+                            hasRunningJob = true;
+                            continue;
                         }
                         // ★ 后台也等私聊正文落库再扣论坛轮次，保存失败要能带着原来的背景重试。
                         if (!offlineTargeted && typeof ForumContext !== 'undefined') {
@@ -5738,17 +5779,52 @@ const App = {
     startDesktopClock() {
         if (STATE.desktopClockTimer) return;
         STATE.desktopClockTimer = setInterval(() => {
+            const currentDateKey = this.getDesktopDateKey();
+            const crossedMidnight = Boolean(STATE.desktopLastDateKey && STATE.desktopLastDateKey !== currentDateKey);
+            if (crossedMidnight) {
+                STATE.desktopLastDateKey = currentDateKey;
+            }
             // ★ 每分钟只做一次轻量缓存检查：
             // 平时不会发请求，跨过 0 点或 12 点后才会补刷新时段的天气。
             Promise.resolve(this.ensureWorldSenseWeatherReady())
                 .catch(error => console.warn('[Desktop] weather slot check failed:', error))
-                .finally(() => this.updateDesktopClock());
+                .finally(() => {
+                    this.updateDesktopClock();
+                    // ★ 页面常驻跨过 0 点且停留在桌面时，自动翻新倒数日与互动日志日历网格（纯 DOM 更新，0 写库）。
+                    if (crossedMidnight && STATE.currentMainView === 'desktop') {
+                        this.renderDesktopCountdown();
+                        this.renderDesktopActivity(true);
+                    }
+                });
         }, 60 * 1000);
+    },
+
+    async syncDesktopActivityOnForeground() {
+        const todayKey = this.getDesktopDateKey();
+        const crossedMidnight = Boolean(STATE.desktopLastDateKey && STATE.desktopLastDateKey !== todayKey);
+        if (crossedMidnight) {
+            STATE.desktopLastDateKey = todayKey;
+        }
+        let changed = false;
+        if (typeof Storage !== 'undefined' && typeof Storage.syncDesktopActivityFromDB === 'function') {
+            changed = await Storage.syncDesktopActivityFromDB();
+        }
+        if (STATE.currentMainView === 'desktop') {
+            if (crossedMidnight) this.renderDesktopCountdown();
+            if (changed || crossedMidnight || STATE.desktopActivityRenderedDate !== todayKey) {
+                this.renderDesktopActivity(true);
+            }
+        }
     },
 
     async renderDesktop() {
         this.startDesktopClock();
         STATE.desktopLastDateKey = this.getDesktopDateKey();
+
+        // ★ 切回桌面（含双窗口分屏并排使用）时轻量同步一次独立互动日志 key，确保多窗口计数实时一致。
+        if (typeof Storage !== 'undefined' && typeof Storage.syncDesktopActivityFromDB === 'function') {
+            await Storage.syncDesktopActivityFromDB();
+        }
 
         // 天气按每天 0 点 / 12 点两个时段缓存；错过整点时，打开网页后补刷当前时段。
         if (typeof this.ensureWorldSenseWeatherReady === 'function') {
@@ -6044,21 +6120,21 @@ const App = {
         const todayEl = document.getElementById('desktop-activity-today');
         if (!grid) return;
 
-        const activity = STATE.settings.DESKTOP_ACTIVITY && typeof STATE.settings.DESKTOP_ACTIVITY === 'object'
-            ? STATE.settings.DESKTOP_ACTIVITY
-            : { days: {}, lastRenderDate: '' };
+        const activity = STATE.desktopActivity && typeof STATE.desktopActivity === 'object'
+            ? STATE.desktopActivity
+            : { days: {} };
         if (!activity.days || typeof activity.days !== 'object') activity.days = {};
+        STATE.desktopActivity = activity;
 
         const todayKey = TodoContext.getTodayKey();
-        if (!force && activity.lastRenderDate === todayKey && grid.children.length > 0) {
+        if (!force && STATE.desktopActivityRenderedDate === todayKey && grid.children.length > 0) {
             this.renderDesktopActivityToday(activity, todayKey);
             return;
         }
 
-        activity.lastRenderDate = todayKey;
-        STATE.settings.DESKTOP_ACTIVITY = activity;
-        STATE.desktopActivity = activity;
-        Storage.saveSettings().catch(error => console.warn('[Desktop] activity render date save failed:', error));
+        // ★ 当前页面 91 格 DOM 对应的渲染日期只保存在内存中，做到“看桌面纯读不写数据库”。
+        STATE.desktopActivityRenderedDate = todayKey;
+        this.hideDesktopActivityTip();
 
         if (todayEl) todayEl.textContent = `今天 ${Number(activity.days[todayKey] || 0)} 次`;
         grid.innerHTML = '';
@@ -6124,9 +6200,9 @@ const App = {
         const grid = document.getElementById('desktop-activity-grid');
         const todayEl = document.getElementById('desktop-activity-today');
         const source = activity || (
-            STATE.settings.DESKTOP_ACTIVITY && typeof STATE.settings.DESKTOP_ACTIVITY === 'object'
-                ? STATE.settings.DESKTOP_ACTIVITY
-                : { days: {}, lastRenderDate: '' }
+            STATE.desktopActivity && typeof STATE.desktopActivity === 'object'
+                ? STATE.desktopActivity
+                : { days: {} }
         );
         if (!source.days || typeof source.days !== 'object') source.days = {};
 
@@ -6692,14 +6768,22 @@ const App = {
         // 共用同一个 Promise，避免在 0 点或 12 点边界重复请求天气源。
         STATE.worldSenseWeatherRefreshPromise = (async () => {
             try {
-                STATE.settings.WORLD_SENSE_WEATHER_CACHE = await WorldSense.fetchWeather(city, {
+                const freshWeatherCache = await WorldSense.fetchWeather(city, {
                     location: settings.WORLD_SENSE_WEATHER_LOCATION,
                     apiHost: settings.WORLD_SENSE_WEATHER_API_HOST,
                     apiKey: settings.WORLD_SENSE_WEATHER_API_KEY,
                     now: new Date()
                 });
+                STATE.settings.WORLD_SENSE_WEATHER_CACHE = freshWeatherCache;
                 STATE.worldSenseWeatherRetryAt = 0;
-                await Storage.saveSettings();
+                // ★ 后台定时刷天气只局部更新 WORLD_SENSE_WEATHER_CACHE，避免旧标签页整包覆写其它窗口刚修改的预设与外观配置。
+                if (typeof Storage.patchSettings === 'function') {
+                    await Storage.patchSettings((latest) => {
+                        latest.WORLD_SENSE_WEATHER_CACHE = freshWeatherCache;
+                    });
+                } else {
+                    await Storage.saveSettings();
+                }
                 this.refreshDesktopWorldSenseWidgets();
             } catch (error) {
                 // 自动刷新失败后 15 分钟再试，避免页面常驻时每分钟反复打失败请求。
@@ -11832,6 +11916,18 @@ const App = {
         const currentMsgIndex = contact.history.length;
 
         // ★ 与正常聊天保持完全一致的数据结构：user 带时间前缀，assistant 存纯正文，切回硅基大模型可直接无缝续聊。
+        // ★ 碳基大模型按“一轮对话”计入桌面互动日志（口径 A）：
+        //   仅当以 char（assistant）身份发出消息、且上一条有效非 system 消息不是 assistant 时记 1 次，
+        //   既与硅基 AI 一问一答记 1 次同量级，也避免点头像连发多条短句气泡时重复累加。
+        let prevEffectiveRole = '';
+        for (let i = contact.history.length - 1; i >= 0; i--) {
+            const prevMsg = contact.history[i];
+            if (!prevMsg || prevMsg.role === 'system' || prevMsg.isTransientError) continue;
+            prevEffectiveRole = prevMsg.role;
+            break;
+        }
+        const shouldCountCarbonTurn = isChar && prevEffectiveRole !== 'assistant';
+
         const newMsg = {
             role: speakerRole,
             content: isChar ? rawText : `[${timestamp}] ${rawText}`,
@@ -11903,6 +11999,9 @@ const App = {
 
         if (ChatImages.prune(contact.history)) UI.renderChatHistory(contact, false, true);
         await Storage.saveContacts();
+        if (shouldCountCarbonTurn && typeof API !== 'undefined' && typeof API.recordDesktopInteractionCount === 'function') {
+            API.recordDesktopInteractionCount();
+        }
         UI.renderContacts();
 
         // ★ 独立识图模式下，后台为本条消息（无论 user 还是 char）补写图片文字描述；
@@ -16767,12 +16866,14 @@ const App = {
             if (!document.hidden) {
                 this.updateCharacterScheduleHighlight();
                 this.scheduleAsyncBackendResumeCheck(300);
+                this.syncDesktopActivityOnForeground().catch(error => console.warn('[Desktop] foreground activity sync failed:', error));
             }
         });
         window.addEventListener('pageshow', () => {
             this.updateCharacterScheduleHighlight();
             this.scheduleAsyncBackendResumeCheck(300);
             this.maybeGenerateCharacterMoment('pageshow');
+            this.syncDesktopActivityOnForeground().catch(error => console.warn('[Desktop] pageshow activity sync failed:', error));
         });
         // ★★★★★ 后台回复接收：切回前台自动补查 END ★★★★★
 
@@ -20336,6 +20437,127 @@ window.importData = async (input) => {
             alert('❌ 恢复失败：\n' + (err?.message || '未知错误'));
         }
 
+        input.value = '';
+    }
+};
+
+// ★ 解析本地选择的备份文件（统一兼容明文 JSON、云端加密压缩包、.gz 及 Gist 多分片文件）
+async function resolveLocalBackupInputFiles(files) {
+    if (typeof CloudSync !== 'undefined' && typeof CloudSync.resolveLocalBackupFiles === 'function') {
+        return await CloudSync.resolveLocalBackupFiles(files);
+    }
+    const text = await files[0].text();
+    const json = JSON.parse(text);
+    return {
+        data: json,
+        totalInputBytes: files[0].size || new Blob([text]).size,
+        decodedBytes: new Blob([text]).size
+    };
+}
+
+// ★ 仅从本地备份文件（支持明文 JSON、云端加密压缩备份、.gz 与 Gist 多分片）恢复全局设置、全部预设与桌面互动日志，
+//   完整保留当前数据库的聊天记录、群聊、角色记忆、心笺、日程、心迹、世界书、论坛、夕拾与待办。
+window.importSettingsOnlyData = async (input) => {
+    if (!input.files || input.files.length === 0) return;
+
+    try {
+        const resolved = await resolveLocalBackupInputFiles(input.files);
+        if (!resolved || !resolved.data) {
+            input.value = '';
+            return;
+        }
+
+        const confirmed = confirm(
+            '【仅恢复设置和预设】\n' +
+            '将从该备份恢复：\n' +
+            '• 全局设置与外观（壁纸、自定义 CSS、后台与云同步配置等）\n' +
+            '• 全部预设（API / 请求体 / System Prompt / CSS / 视觉）\n' +
+            '• 桌面互动日志（按天取较大值合并，不丢近期记录）\n\n' +
+            '当前现有的聊天记录、群聊、角色记忆、心笺、日程、心迹（朋友圈）、兴趣论坛、世界书、夕拾、待办与倒数日将 100% 完整保留，不会被覆盖。\n\n' +
+            '确定继续吗？'
+        );
+        if (!confirmed) {
+            input.value = '';
+            return;
+        }
+
+        const summary = await Storage.importSettingsOnlyFromBackup(resolved.data);
+        alert(
+            `✅ 设置和预设已无损恢复！\n` +
+            `（共恢复 ${summary.apiPresetCount} 个 API 预设、${summary.requestBodyPresetCount} 个请求体预设，合并 ${summary.activityDayCount} 天互动日志；聊天记录与记忆等交互数据均完整保留）\n\n` +
+            `页面将刷新以应用配置。`
+        );
+        input.value = '';
+        location.reload();
+    } catch (err) {
+        if (err && (err.isUserCancelled || String(err.message || '').startsWith('已取消：'))) {
+            input.value = '';
+            return;
+        }
+        alert('❌ 恢复设置和预设失败：\n' + (err?.message || '未知错误'));
+        input.value = '';
+    }
+};
+
+// ★ 仅从本地备份文件（支持明文 JSON、云端加密压缩备份、.gz 与 Gist 多分片）恢复全部交互与内容数据，
+//   完整保留当前数据库的全局设置与所有预设（API / 请求体 / System Prompt / CSS / 视觉、壁纸等）。
+window.importInteractionOnlyData = async (input) => {
+    if (!input.files || input.files.length === 0) return;
+
+    try {
+        const resolved = await resolveLocalBackupInputFiles(input.files);
+        if (!resolved || !resolved.data) {
+            input.value = '';
+            return;
+        }
+
+        const confirmed = confirm(
+            '【仅恢复聊天、记忆等交互数据】\n' +
+            '将从该备份覆盖恢复：\n' +
+            '• 角色与单聊 / 线下见面 / 通话记录、群聊\n' +
+            '• 角色记忆、心笺、日程、夕拾收藏\n' +
+            '• 心迹（朋友圈）、兴趣论坛、世界书\n' +
+            '• 待办计划、倒数日、番茄钟陪伴记录，并按天合并桌面互动日志\n\n' +
+            '当前现有的全局设置与全部预设（API / 请求体 / System Prompt / CSS / 视觉、壁纸与主题等）将 100% 完整保留，不会被覆盖。\n\n' +
+            '确定继续吗？'
+        );
+        if (!confirmed) {
+            input.value = '';
+            return;
+        }
+
+        const backupSize = Math.max(resolved.totalInputBytes || 0, resolved.decodedBytes || 0);
+        if (backupSize > 30 * 1024 * 1024) {
+            alert(
+                `【提示】\n备份解压后体积约 ${(backupSize / 1024 / 1024).toFixed(2)} MB。\n` +
+                `数据会写入 IndexedDB，但手机浏览器仍可能因为内存或存储配额恢复失败。\n\n将继续尝试导入。`
+            );
+        }
+
+        const summary = await Storage.importInteractionDataOnlyFromBackup(resolved.data);
+        alert(
+            `✅ 聊天、记忆等交互数据已恢复！\n` +
+            `（共恢复 ${summary.contactCount} 位角色对话、${summary.groupCount} 个群聊、${summary.momentCount} 条心迹、${summary.worldBookCount} 本世界书、${summary.forumBarCount} 个论坛贴吧；当前全局设置与预设完整保留）\n\n` +
+            `页面将刷新以加载数据。`
+        );
+        input.value = '';
+        location.reload();
+    } catch (err) {
+        if (err && (err.isUserCancelled || String(err.message || '').startsWith('已取消：'))) {
+            input.value = '';
+            return;
+        }
+        if (err.name === 'QuotaExceededError' || String(err.message || '').toLowerCase().includes('quota')) {
+            alert(
+                '❌ 恢复失败：存储空间不足！\n\n' +
+                '原因：你的备份交互数据可能太大。\n\n' +
+                '解决方法：\n' +
+                '1. 请在电脑端导入此备份。\n' +
+                '2. 清理部分带图片的对话后重新导出，再发给手机。'
+            );
+        } else {
+            alert('❌ 恢复聊天、记忆等交互数据失败：\n' + (err?.message || '未知错误'));
+        }
         input.value = '';
     }
 };

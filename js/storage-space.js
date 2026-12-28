@@ -71,7 +71,7 @@ const StorageSpace = {
                     const imageSize = Math.min(recordBytes, this.imageBytes(value));
                     totals[2] += imageSize;
                     const rest = recordBytes - imageSize;
-                    if (cursor.key === CONFIG.SETTINGS_KEY || cursor.key === CONFIG.MOMENTS_SETTINGS_KEY) totals[4] += rest;
+                    if (cursor.key === CONFIG.SETTINGS_KEY || cursor.key === CONFIG.DESKTOP_ACTIVITY_KEY || cursor.key === CONFIG.STORAGE_REV_KEY || cursor.key === CONFIG.MOMENTS_SETTINGS_KEY) totals[4] += rest;
                     else totals[3] += rest;
                 }
                 cursor.continue();

@@ -49,6 +49,7 @@ function createHarness(overrides = {}) {
     const recordedVisionJobs = [];
     const storageMap = new Map();
     let saveCount = 0;
+    let interactionCount = 0;
     let syncBarCount = 0;
     let resumeScheduleCalls = 0;
     let offlineOpenDOM = false;
@@ -196,6 +197,7 @@ function createHarness(overrides = {}) {
         },
         parseCustomMarkdown(text) { return text; },
         __onResumeScheduled() { resumeScheduleCalls++; },
+        __onRecordInteraction() { interactionCount++; },
         __onChatCall(...args) { apiChatCalls.push(args); return 'should-not-happen'; },
         __onVisionCall(images, settings) {
             visionCalls.push({ images, settings });
@@ -262,6 +264,7 @@ function createHarness(overrides = {}) {
         const API = {
             pendingJobStorageKey() { return 'telewindy_pending_jobs_test'; },
             isAsyncBackendRecoverablePollError() { return false; },
+            recordDesktopInteractionCount() { globalThis.__onRecordInteraction(); },
             async chat(...args) { return globalThis.__onChatCall(...args); },
             async analyzeImage(images, settings) { return globalThis.__onVisionCall(images, settings); },
             async createVisionOnlyJob(images, settings, backendSettings) { return globalThis.__onCreateVisionOnlyJob(images, settings, backendSettings); },
@@ -302,6 +305,7 @@ function createHarness(overrides = {}) {
         toastCalls,
         recordedVisionJobs,
         getSaveCount: () => saveCount,
+        getInteractionCount: () => interactionCount,
         getSyncBarCount: () => syncBarCount,
         getResumeScheduleCalls: () => resumeScheduleCalls,
         isOfflineOpen: () => offlineOpenDOM
@@ -492,4 +496,38 @@ test('碳基后台纯识图任务遇 404 或 30 分钟超时 stale 时，轻提�
     assert.equal(contact.history.length, 1);
     assert.equal(API.loadPendingJobs()[0].status, 'failed');
     assert.equal(toastCalls.filter(t => t.msg === '后台识图未完成，原图已保留').length, 2);
+});
+
+test('碳基大模型按“一轮对话”计入桌面互动日志（口径 A）：char 回复非 assistant 上文时记 1 次，双方连发多条不重复累加', async () => {
+    const { App, UI, contact, getInteractionCount } = createHarness();
+
+    // user 连发 2 条短句气泡：尚未形成角色回应，不计数
+    UI.els.input.value = '在吗？';
+    await App.handleSend(false);
+    App.setCarbonSpeakerRole(contact.id, 'user');
+    UI.els.input.value = '今天看到超好看的晚霞';
+    await App.handleSend(false);
+    assert.equal(getInteractionCount(), 0);
+
+    // char 回复第 1 条：上一条有效消息是 user，完成一轮互动，记 1 次
+    App.setCarbonSpeakerRole(contact.id, 'assistant');
+    UI.els.input.value = '我在呢，快发给我看看';
+    await App.handleSend(false);
+    assert.equal(getInteractionCount(), 1);
+
+    // char 紧接着连发第 2 条补充气泡（中间即便夹了 system/临时错误消息也识别上一条有效角色为 assistant）：不重复计数
+    contact.history.push({ role: 'system', content: '系统分隔' });
+    App.setCarbonSpeakerRole(contact.id, 'assistant');
+    UI.els.input.value = '我这边天边也是粉紫色的';
+    await App.handleSend(false);
+    assert.equal(getInteractionCount(), 1);
+
+    // 开启下一轮 user → char：再记 1 次（累计 2 次）
+    UI.els.input.value = '下次一起去江边看';
+    await App.handleSend(false);
+    assert.equal(getInteractionCount(), 1);
+
+    UI.els.input.value = '一言为定';
+    await App.handleSend(false);
+    assert.equal(getInteractionCount(), 2);
 });

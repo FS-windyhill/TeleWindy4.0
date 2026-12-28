@@ -20,16 +20,20 @@ const GroupChat = {
         this.lastSentAt = Math.max(0, ...this.groups.map(group => group.history.at(-1)?.sentAt || 0));
     },
 
-    // ★ 同一份群聊存储串行更新。写入成功后才替换内存，避免插话和群设置互相覆盖。
+    // ★ 同一份群聊存储串行更新。写入成功后才替换内存，避免插话、群设置与未刷新旧窗口互相覆盖。
     commit(update) {
         const task = this.saveQueue.then(async () => {
             const next = update(this.groups);
             if (next === this.groups) return false;
-            await DB.set(CONFIG.GROUP_CHAT_KEY, next);
+            if (typeof Storage !== 'undefined' && typeof Storage.saveGroupChats === 'function') {
+                await Storage.saveGroupChats(next);
+            } else {
+                await DB.set(CONFIG.GROUP_CHAT_KEY, next);
+            }
             this.groups = next;
             return true;
         });
-        this.saveQueue = task.catch(() => {});
+        this.saveQueue = task.catch(() => false);
         return task;
     },
 

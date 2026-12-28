@@ -75,6 +75,36 @@ const ProactiveMessages = {
         return settings;
     },
 
+    // ★ 后台唤醒（visibilitychange / pageshow / 定时器 / 发言活动同步）只局部更新主动消息运行态子字段，
+    //   严禁整包覆写 STATE.settings，防止长期未刷新的旧标签页冲掉其他窗口刚保存的 API 预设、请求体预设与主题配置。
+    async persistRuntimeState() {
+        const current = this.settings();
+        const runtimePatch = {
+            workerProbeCache: current.workerProbeCache ?? null,
+            lastLocalCheckAtByChar: JSON.parse(JSON.stringify(current.lastLocalCheckAtByChar || {})),
+            nextLocalWakeAtByChar: JSON.parse(JSON.stringify(current.nextLocalWakeAtByChar || {})),
+            localRuntimeByChar: JSON.parse(JSON.stringify(current.localRuntimeByChar || {})),
+            workerStatusByChar: JSON.parse(JSON.stringify(current.workerStatusByChar || {})),
+            diagnosticEvents: JSON.parse(JSON.stringify(current.diagnosticEvents || [])),
+            lastDecisionSummary: current.lastDecisionSummary
+                ? JSON.parse(JSON.stringify(current.lastDecisionSummary))
+                : null
+        };
+        if (typeof Storage !== 'undefined' && typeof Storage.patchSettings === 'function') {
+            await Storage.patchSettings((latest) => {
+                const baseProactive = latest.PROACTIVE_MESSAGES && typeof latest.PROACTIVE_MESSAGES === 'object' && !Array.isArray(latest.PROACTIVE_MESSAGES)
+                    ? { ...this.defaults(), ...latest.PROACTIVE_MESSAGES }
+                    : this.defaults();
+                Object.assign(baseProactive, runtimePatch);
+                latest.PROACTIVE_MESSAGES = baseProactive;
+            });
+            return;
+        }
+        if (typeof Storage !== 'undefined' && typeof Storage.saveSettings === 'function') {
+            await Storage.saveSettings();
+        }
+    },
+
     mergeDiagnosticEvents(contactId, events, source, settings = this.settings()) {
         const list = settings.diagnosticEvents;
         const contact = (STATE.contacts || []).find(item => String(item.id) === String(contactId));
@@ -554,7 +584,7 @@ const ProactiveMessages = {
     async init() {
         this.settings();
         if (this.diagnosticMigrationPending) {
-            await Storage.saveSettings();
+            await this.persistRuntimeState();
             this.diagnosticMigrationPending = false;
         }
         this.restoreWorkerProbe();
@@ -792,7 +822,7 @@ const ProactiveMessages = {
 
     onSharedBackendSettingsChanged() {
         this.invalidateWorkerProbe();
-        Storage.saveSettings().catch(error => console.warn('[主动消息] 检测缓存失效保存失败:', error));
+        this.persistRuntimeState().catch(error => console.warn('[主动消息] 检测缓存失效保存失败:', error));
     },
 
     renderCharacters() {
@@ -1070,7 +1100,7 @@ const ProactiveMessages = {
                     await this.runLocalCatchup(contact, false);
                 }
             }
-            await Storage.saveSettings();
+            await this.persistRuntimeState();
             this.render();
             this.scheduleNextLocalCheck();
         } finally {
@@ -1372,13 +1402,15 @@ const ProactiveMessages = {
         if (originalIndex >= 0) contact.history.splice(originalIndex, 1, message);
         else contact.history.push(message);
         delete contact.proactiveRerollState;
+        let saveRes = null;
         try {
-            await Storage.saveContacts();
+            saveRes = await Storage.saveContacts();
         } catch (saveError) {
             contact.history.splice(0, contact.history.length, ...previousHistory);
             contact.proactiveRerollState = rerollState;
             throw saveError;
         }
+        if (saveRes?.conflict) return 'conflict';
         if (originalIndex >= 0 && typeof App !== 'undefined' && typeof App.discardAgentConfirmationsForMessages === 'function') {
             App.discardAgentConfirmationsForMessages([previousHistory[originalIndex]]);
         }
@@ -1528,7 +1560,7 @@ const ProactiveMessages = {
                 if (result?.error) throw new Error(result.error);
                 decision = result?.decision;
             }
-            await Storage.saveSettings();
+            await this.persistRuntimeState();
             this.renderDebug();
             if (typeof Toast !== 'undefined') Toast.show(decision === 'send' ? '角色已发送主动消息' : '角色决定暂不发送', { icon: 'settings' });
         } catch (error) {
@@ -1536,7 +1568,7 @@ const ProactiveMessages = {
             if (this.workerModeAvailable()) {
                 try { await this.refreshWorkerStatus(contact); } catch (statusError) {}
             }
-            await Storage.saveSettings();
+            await this.persistRuntimeState();
             this.renderDebug();
             alert(error?.message || String(error));
         } finally {
@@ -1548,7 +1580,7 @@ const ProactiveMessages = {
         if (!contact || !this.settings().enabled) return;
         const runtime = this.localRuntime(contact.id);
         runtime.unansweredCount = 0;
-        await Storage.saveSettings();
+        await this.persistRuntimeState();
         if (this.workerModeAvailable() && this.settings().characterIds.map(String).includes(String(contact.id))) {
             // ★ 用户刚说话时只更新活跃时间与未回复计数；完整聊天等角色回复落库后再同步。
             const response = await fetch(`${this.workerBaseUrl(contact.id)}/activity`, {

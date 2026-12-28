@@ -6,6 +6,8 @@
 // =========================================
 // 1. CONFIG (配置与默认设置)
 //   - STORAGE_KEY / SETTINGS_KEY / WORLD_INFO_KEY: 联系人、设置、世界书数据 key
+//   - DESKTOP_ACTIVITY_KEY: 桌面互动日志独立存储 key（与低频 settings 物理隔离，支持多标签页同事务原子累加）
+//   - STORAGE_REV_KEY: 本机跨标签页写入版本号元数据 key（仅本机防旧页面覆盖使用，不随备份导出）
 //   - MOMENTS_KEY / MOMENTS_SETTINGS_KEY: 心迹列表和心迹设置 key
 //   - TODO_PLANS_KEY: 探索页 TO DO 计划列表 key
 //   - COUNTDOWN_DAYS_KEY: 探索页倒数日 / 正数日列表 key
@@ -31,6 +33,8 @@ const CONFIG = {
     STORAGE_KEY: 'teleWindy_char_data_v1',
     GROUP_CHAT_KEY: 'teleWindy_group_chat_v1', // ★ 群聊独立存储，角色列表仍只保存角色。
     SETTINGS_KEY: 'teleWindy_settings_v1',
+    DESKTOP_ACTIVITY_KEY: 'teleWindy_desktop_activity_v1', // ★ 桌面互动日志独立存储，避免后台旧窗口保存 settings 时整包覆盖历史计数。
+    STORAGE_REV_KEY: '__teleWindy_meta_revs_v1', // ★ 本机各数据键的递增版本号，拦截未刷新旧标签页用过期内存覆盖新数据。
     WORLD_INFO_KEY: 'teleWindy_world_info_v2',
     
     // ★★★ 这里的 KEY 必须定义在第一层！ ★★★
@@ -119,7 +123,6 @@ const CONFIG = {
         WORLD_SENSE_WEATHER_CACHE: null,
         WORLD_SENSE_FESTIVAL_ENABLED: false,
         DESKTOP_SIGNATURE: '',
-        DESKTOP_ACTIVITY: { days: {}, lastRenderDate: '' },
         TODO_PLAN_INJECT_ENABLED: false,
         COUNTDOWN_INJECT_ENABLED: false,
         CHARACTER_SCHEDULE_API_PRESET_INDEX: -1,

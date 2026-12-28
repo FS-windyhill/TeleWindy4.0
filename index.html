@@ -3243,6 +3243,20 @@
                             <input type="file" id="file" multiple accept=".json,.gz,.txt,application/json,application/gzip,application/x-gzip,text/plain" 
                                 style="display: none;" onchange="importData(this)">
                         </label>
+
+                        <!-- 仅恢复设置、预设与互动日志（不覆盖现有聊天记录、角色记忆、心笺、心迹、论坛、世界书等交互数据） -->
+                        <label class="main-option" style="justify-content: center; font-weight: 500; cursor: pointer;">
+                            <span>仅恢复设置和预设</span>
+                            <input type="file" id="file-settings-only" multiple accept=".json,.gz,.txt,application/json,application/gzip,application/x-gzip,text/plain"
+                                style="display: none;" onchange="importSettingsOnlyData(this)">
+                        </label>
+
+                        <!-- 仅恢复聊天、记忆、心笺、心迹、论坛、世界书等交互数据（不覆盖现有全局设置与预设） -->
+                        <label class="main-option" style="justify-content: center; font-weight: 500; cursor: pointer;">
+                            <span>仅恢复聊天、记忆等交互数据</span>
+                            <input type="file" id="file-interaction-only" multiple accept=".json,.gz,.txt,application/json,application/gzip,application/x-gzip,text/plain"
+                                style="display: none;" onchange="importInteractionOnlyData(this)">
+                        </label>
                     </div>
 
                     <!-- B. 云端同步区域 (双模版) -->
@@ -3707,16 +3721,16 @@
 
     <!-- 项目脚本：先加载独立服务，再加载主业务入口 -->
     <script src="./js/model-api.js?v=20261129-runtime-cache-1"></script>
-    <script src="./js/config.js?v=20261213-forum-1"></script>
+    <script src="./js/config.js?v=20261228-storage-guard-3"></script>
     <script src="./js/css-presets.js?v=20261101-header-default-2"></script>
     <script src="./js/custom-css.js?v=20261101-prefix-parser-1"></script>
     <!-- ★ 气泡身份要先于存储迁移、历史过滤和聊天页加载。 -->
     <!-- ★ 两种聊天共用三张图片上限、预览与原图清理。 -->
     <script src="./js/chat-images.js?v=20261214-image-compression"></script>
     <script src="./js/chat-bubbles.js?v=20261210-image-bubbles-2"></script>
-    <script src="./js/storage.js?v=20261217-todo-transfer"></script>
+    <script src="./js/storage.js?v=20261228-storage-guard-3"></script>
     <!-- ★ 存储统计只在打开管理页时读取旧数据，不改变 IndexedDB 格式。 -->
-    <script src="./js/storage-space.js?v=20261213-forum-1"></script>
+    <script src="./js/storage-space.js?v=20261228-storage-guard-3"></script>
     <!-- ★ 前台时长独立采样，统计页读取每日总量；版本参数避免旧 PWA 沿用旧脚本。 -->
     <script src="./js/frontend-usage.js?v=20261209-duration-1"></script>
     <script src="./js/usage-stats.js?v=20261209-duration-2"></script>
@@ -3727,7 +3741,7 @@
     <!-- ★ 电话独立管理临时会话与音频，不把电话模式写入角色持久化字段。 -->
     <script src="./js/phone-call.js?v=20261121-phone-wake-lock-1"></script>
     <!-- ★ 夕拾只读纪念快照，复用现有列表搜索，不参与 AI 上下文。 -->
-    <script src="./js/xi-shi.js?v=20261210-image-bubbles-2"></script>
+    <script src="./js/xi-shi.js?v=20261228-storage-guard-2"></script>
     <script src="./js/phone-history.js?v=20261119-phone-history-2"></script>
     <script src="./js/chat-voice-input.js?v=20261116-chat-voice-toast-3"></script>
     <!-- ★ 世界感知这次扩展了天气适配器，带版本参数避免旧静态缓存继续拿到单天气源脚本。 -->
@@ -3745,9 +3759,9 @@
     <script src="./js/agent-heart-note-manager.js"></script>
     <script src="./js/pomodoro.js?v=20261129-interfaces-1"></script>
     <!-- ★ 主动消息返回路径与后台设置拆页同步更新，避免 PWA 沿用旧脚本。 -->
-    <script src="./js/proactive-messages.js?v=20261129-interfaces-1"></script>
+    <script src="./js/proactive-messages.js?v=20261228-storage-guard-2"></script>
     <!-- ★ 切屏调用模式移入独立页面，更新版本参数避免 PWA 沿用旧保存逻辑。 -->
-    <script src="./js/group-chat.js?v=20261214-image-compression"></script>
+    <script src="./js/group-chat.js?v=20261228-storage-guard-2"></script>
     <!-- ★ 规则、存储、模型与视图独立加载；论坛接口始终使用独立预设。 -->
     <script src="./js/forum-rules.js?v=20261214-forum-actions"></script>
     <script src="./js/forum-engine.js?v=20261214-forum-actions"></script>
@@ -3755,7 +3769,7 @@
     <script src="./js/forum-model.js?v=20261214-forum-actions"></script>
     <script src="./js/forum-context.js?v=20261214-forum-activity"></script>
     <script src="./js/forum.js?v=20261214-forum-activity"></script>
-    <script src="./script.js?v=20261227-sync-progress"></script>
+    <script src="./script.js?v=20261228-storage-guard-3"></script>
 <script>
     document.getElementById('usage-entry').addEventListener('click', () => UsageStats.open().catch(console.warn));
     document.getElementById('usage-entry').addEventListener('keydown', e => { if(e.key === 'Enter' || e.key === ' ') { e.preventDefault(); UsageStats.open().catch(console.warn); } });

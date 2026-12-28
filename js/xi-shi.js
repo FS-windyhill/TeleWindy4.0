@@ -15,7 +15,10 @@ const XiShi = {
     enqueue(task) {
         this.pending = this.pending.then(task).catch(error => {
             console.warn('[夕拾] 保存失败:', error);
-            Toast.show('夕拾保存失败，请重试', { icon: 'triangle-exclamation-point' });
+            // 版本世代锁拦截时底层已弹出同步提示，此处不重复叠加报错 Toast。
+            if (error?.code !== 'STALE_TAB_CONFLICT') {
+                Toast.show('夕拾保存失败，请重试', { icon: 'triangle-exclamation-point' });
+            }
             return false;
         });
         return this.pending;
