@@ -3234,12 +3234,12 @@
                     <div class="main-options">
                         <!-- 导出按钮 -->
                         <div class="main-option" onclick="exportData()" style="justify-content: center; font-weight: 500;">
-                            <span>导出配置（下载 .json 文件）</span>
+                            <span>全量数据导出</span>
                         </div>
 
                         <!-- 导入按钮 (通过 hidden input 实现，支持明文 JSON、云端加密压缩包、.gz 及 Gist 多分片文件) -->
                         <label class="main-option" style="justify-content: center; font-weight: 500; cursor: pointer;">
-                            <span>从文件恢复配置</span>
+                            <span>从文件恢复全量数据</span>
                             <input type="file" id="file" multiple accept=".json,.gz,.txt,application/json,application/gzip,application/x-gzip,text/plain" 
                                 style="display: none;" onchange="importData(this)">
                         </label>
