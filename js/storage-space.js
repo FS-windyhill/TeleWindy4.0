@@ -76,9 +76,10 @@ const StorageSpace = {
                 }
                 cursor.continue();
             };
-            request.onerror = () => reject(request.error);
-            tx.onerror = () => reject(tx.error);
-            tx.oncomplete = () => resolve(totals);
+            request.onerror = () => { db.close?.(); reject(request.error); };
+            tx.onerror = () => { db.close?.(); reject(tx.error); };
+            tx.onabort = () => { db.close?.(); reject(tx.error || new Error('存储统计事务已取消')); };
+            tx.oncomplete = () => { db.close?.(); resolve(totals); };
         });
     },
 
@@ -250,7 +251,18 @@ const StorageSpace = {
                     })
                 };
             });
-            await DB.set(CONFIG.STORAGE_KEY, nextContacts);
+            // ★ 走版本世代锁写入并广播给其他窗口，防止旧窗口后续发消息把刚清理的原图重新写回数据库。
+            if (typeof Storage !== 'undefined' && typeof Storage._saveGuarded === 'function') {
+                const saveRes = await Storage._saveGuarded(
+                    CONFIG.STORAGE_KEY,
+                    () => nextContacts,
+                    (latest) => { if (Array.isArray(latest)) STATE.contacts = latest; },
+                    { throwOnConflict: true }
+                );
+                if (saveRes?.conflict) return;
+            } else {
+                await DB.set(CONFIG.STORAGE_KEY, nextContacts);
+            }
             STATE.contacts = nextContacts;
             this.closeModal(true);
             const current = nextContacts.find(contact => String(contact.id) === String(STATE.currentContactId));
@@ -259,7 +271,9 @@ const StorageSpace = {
             this.open().catch(error => console.warn('[存储空间管理] 清理后统计失败:', error));
         } catch (error) {
             console.error('[存储空间管理] 清理图片失败:', error);
-            if (typeof Toast !== 'undefined') Toast.show('清理失败，原图已保留');
+            if (error?.code !== 'STALE_TAB_CONFLICT' && typeof Toast !== 'undefined') {
+                Toast.show('清理失败，原图已保留');
+            }
         } finally {
             this.saving = false;
             this.updateConfirm();

@@ -13579,7 +13579,11 @@ const App = {
     },
     // ★★★★★ 图片处理方式 UI END ★★★★★
 
-    openSettings() {
+    async openSettings() {
+        // ★ 打开主设置前先轻量核对版本锁，确保表单回显的是磁盘最新预设与壁纸（必须在移除 hidden 前执行，避免被编辑态判定跳过）。
+        if (typeof Storage !== 'undefined' && typeof Storage.syncStaleKeysFromDB === 'function') {
+            await Storage.syncStaleKeysFromDB([CONFIG.SETTINGS_KEY]);
+        }
         UI.els.mainModal.classList.remove('hidden');
         const s = STATE.settings;
 
@@ -13694,9 +13698,17 @@ const App = {
         UI.renderVisionPresetMenu(); 
         PhoneCall.fillSettings(s);
 
-        if (previewImg && previewDiv && s.WALLPAPER && s.WALLPAPER.startsWith('data:')) {
-            previewImg.src = s.WALLPAPER;
-            previewDiv.classList.remove('hidden');
+        const wpInput = document.getElementById('wallpaper-file-input');
+        if (wpInput) wpInput.value = '';
+        if (previewImg && previewDiv) {
+            if (s.WALLPAPER && s.WALLPAPER.startsWith('data:')) {
+                previewImg.src = s.WALLPAPER;
+                previewDiv.classList.remove('hidden');
+            } else {
+                // ★ 非内嵌壁纸时必须移除 src 属性而非赋空串，避免浏览器解析成当前页面 URL 或残留旧预览图在保存时回写。
+                previewImg.removeAttribute('src');
+                previewDiv.classList.add('hidden');
+            }
         }
 
         UI.applyAppearance();
@@ -14100,12 +14112,13 @@ const App = {
         }
 
         // 6. 保存并刷新菜单
-        await Storage.saveSettings();
+        const saveRes = await Storage.saveSettings();
         UI.renderPresetMenu(); 
 
         if (typeof UI.renderRequestBodyPresetMenu === 'function') {
             UI.renderRequestBodyPresetMenu();
         }
+        if (saveRes?.conflict) return;
 
         alert(`API 预设 "${name}" 已保存`);
     },
@@ -14236,8 +14249,9 @@ const App = {
 
         // 允许保存空白预设：角色选中后就完全不发送第一条 system prompt。
         STATE.settings.SYSTEM_PROMPT = promptText;
-        await Storage.saveSettings();
+        const saveRes = await Storage.saveSettings();
         UI.renderSystemPromptPresetMenu();
+        if (saveRes?.conflict) return;
         alert(`System Prompt 预设 "${name}" 已保存`);
     },
 
@@ -14360,10 +14374,11 @@ const App = {
         const tEl = document.getElementById('gist-token');
         if (tEl) s.GIST_TOKEN = tEl.value.trim() || ''; 
 
-        // 处理壁纸
+        // 处理壁纸（读取原始 src 属性，防止空 src 被解析成页面地址或残留旧预览图回写）
         const wallpaperPreview = document.getElementById('wallpaper-preview-img');
-        if (wallpaperPreview && wallpaperPreview.src && wallpaperPreview.src.startsWith('data:')) {
-            s.WALLPAPER = wallpaperPreview.src;
+        const previewSrc = wallpaperPreview?.getAttribute('src') || '';
+        if (previewSrc.startsWith('data:')) {
+            s.WALLPAPER = previewSrc;
         } else if (!s.WALLPAPER) {
             s.WALLPAPER = CONFIG.DEFAULT.WALLPAPER;
         }
@@ -16867,6 +16882,8 @@ const App = {
                 this.updateCharacterScheduleHighlight();
                 this.scheduleAsyncBackendResumeCheck(300);
                 this.syncDesktopActivityOnForeground().catch(error => console.warn('[Desktop] foreground activity sync failed:', error));
+                Storage.syncStaleKeysFromDB?.([CONFIG.SETTINGS_KEY, CONFIG.MOMENTS_SETTINGS_KEY])
+                    .catch(error => console.warn('[Storage] foreground rev sync failed:', error));
             }
         });
         window.addEventListener('pageshow', () => {
@@ -16874,6 +16891,8 @@ const App = {
             this.scheduleAsyncBackendResumeCheck(300);
             this.maybeGenerateCharacterMoment('pageshow');
             this.syncDesktopActivityOnForeground().catch(error => console.warn('[Desktop] pageshow activity sync failed:', error));
+            Storage.syncStaleKeysFromDB?.([CONFIG.SETTINGS_KEY, CONFIG.MOMENTS_SETTINGS_KEY])
+                .catch(error => console.warn('[Storage] pageshow rev sync failed:', error));
         });
         // ★★★★★ 后台回复接收：切回前台自动补查 END ★★★★★
 
@@ -17506,17 +17525,17 @@ const App = {
 
 
 
-        // Gist Events
+        // Gist & Custom Sync Events
         const gistFind = document.getElementById('gist-find');
         if(gistFind) gistFind.onclick = () => CloudSync.findBackup();
-        const gistCreate = document.getElementById('gist-create-and-backup');
-        if(gistCreate) gistCreate.onclick = () => CloudSync.createBackup();
         const gistBackup = document.getElementById('gist-backup');
         if(gistBackup) gistBackup.onclick = () => CloudSync.updateBackup();
         const gistRestore = document.getElementById('gist-restore');
         if(gistRestore) gistRestore.onclick = () => CloudSync.restoreBackup();
         const gistIdInput = document.getElementById('gist-id-input');
         if(gistIdInput) gistIdInput.onchange = (e) => CloudSync.updateGistId(e.target.value);
+        const customUrlInput = document.getElementById('custom-url');
+        if(customUrlInput) customUrlInput.onchange = (e) => CloudSync.updateCustomUrl(e.target.value);
 
         // =========================================
         // ★★★ 新增：导出聊天记录 (调试版) ★★★
@@ -19534,7 +19553,7 @@ const App = {
     // ============================================
     // ★ 新增函数 A：保存视觉预设
     // ============================================
-    handleSaveVisionPreset() {
+    async handleSaveVisionPreset() {
         // 1. 获取输入框的值
         const currentConfig = {
             url: UI.els.settingVisionUrl.value.trim(),
@@ -19568,8 +19587,9 @@ const App = {
         }
 
         // 6. 保存设置并刷新UI
-        Storage.saveSettings();
+        const saveRes = await Storage.saveSettings();
         UI.renderVisionPresetMenu(); // 调用刚才在UI里加的函数
+        if (saveRes?.conflict) return;
         
         // 自动选中刚才保存的
         const newIndex = STATE.settings.VISION_PRESETS.findIndex(p => p.name === name);
@@ -20036,11 +20056,12 @@ const App = {
             STATE.settings.REQUEST_BODY_PRESETS.push(preset);
         }
 
-        await Storage.saveSettings();
+        const saveRes = await Storage.saveSettings();
 
         if (typeof UI.renderRequestBodyPresetMenu === 'function') {
             UI.renderRequestBodyPresetMenu();
         }
+        if (saveRes?.conflict) return;
 
         alert(`请求体参数预设 "${name}" 已保存`);
     },
@@ -20116,7 +20137,7 @@ const App = {
     // ======================自定义css=============================
 
     // 1. 保存预设 (改为弹窗输入)
-    handleSaveCssPreset() {
+    async handleSaveCssPreset() {
         const cssInput = document.getElementById('custom-css-input');
         const css = cssInput.value;
 
@@ -20140,8 +20161,9 @@ const App = {
 
         // 当前编辑框内容就是正在预览的样式；保存预设时一并落库。
         STATE.settings.CUSTOM_CSS = css;
-        Storage.saveSettings();
+        const saveRes = await Storage.saveSettings();
         UI.renderCssPresetMenu(); // 刷新下拉框
+        if (saveRes?.conflict) return;
         alert(`样式预设 "${name}" 已保存！`);
     },
 

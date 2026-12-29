@@ -16,12 +16,15 @@
 //   - _validateBackupBeforeUpload(): 上传前检查明文/密文备份结构，避免空备份覆盖云端
 const CloudSync = {
     rememberPassphraseKey: 'TW_SYNC_BACKUP_PASSPHRASE_V1',
+    lastBackupAtKey: 'TW_LAST_CLOUD_BACKUP_AT',
     gistSingleFileName: 'telewindy-backup.json',
     gistManifestFileName: 'telewindy-backup-manifest.json',
     gistChunkFilePrefix: 'telewindy-backup-part-',
     gistChunkSize: 4 * 1024 * 1024,
     // ★ 上传期间桌面卡片只有单行空间，这里存放独立的紧凑进度文案，普通状态切换时自动清空。
     desktopStatusOverride: '',
+    _initialized: false,
+    _syncInFlight: false,
 
     els: {
         provider: document.getElementById('sync-provider'),
@@ -61,8 +64,37 @@ const CloudSync = {
 
         this.toggleMode();
 
-        // 这个按钮只清本浏览器 localStorage，不会碰云端备份。
-        this.els.forgetPassphraseBtn?.addEventListener('click', () => this.forgetRememberedPassphrase(true));
+        // 这个按钮只清本浏览器 localStorage，不会碰云端备份；加幂等标记避免重复绑定。
+        if (!this._initialized) {
+            this._initialized = true;
+            this.els.forgetPassphraseBtn?.addEventListener('click', () => this.forgetRememberedPassphrase(true));
+        }
+    },
+
+    // ★ 手动编辑或拉取成功后持久化 Gist ID / 私有云地址，防止恢复刷新后退回旧配置。
+    updateGistId(val) {
+        const trimmed = String(val || '').trim();
+        if (trimmed) localStorage.setItem(CONFIG.GIST_ID_KEY, trimmed);
+        else localStorage.removeItem(CONFIG.GIST_ID_KEY);
+    },
+
+    updateCustomUrl(val) {
+        const trimmed = String(val || '').trim();
+        if (trimmed) localStorage.setItem('SYNC_CUSTOM_URL', trimmed);
+        else localStorage.removeItem('SYNC_CUSTOM_URL');
+    },
+
+    _recordLastCloudBackupAt(isoTime) {
+        if (!isoTime) return;
+        const ts = Date.parse(isoTime);
+        if (!Number.isFinite(ts)) return;
+        try { localStorage.setItem(this.lastBackupAtKey, new Date(ts).toISOString()); } catch (_) {}
+    },
+
+    _formatBackupTimeForDisplay(isoTime) {
+        const ts = Date.parse(isoTime || '');
+        if (!Number.isFinite(ts)) return String(isoTime || '未知时间');
+        return new Date(ts).toLocaleString();
     },
 
     toggleMode() {
@@ -871,9 +903,18 @@ const CloudSync = {
 
     // --- 主入口 ---
     async updateBackup() {
-        const mode = this.els.provider.value;
-        if (mode === 'custom') await this._uploadToCustom();
-        else await this._uploadToGist();
+        if (this._syncInFlight) {
+            this.showStatus('已有云同步任务正在进行，请稍候...');
+            return;
+        }
+        this._syncInFlight = true;
+        try {
+            const mode = this.els.provider.value;
+            if (mode === 'custom') await this._uploadToCustom();
+            else await this._uploadToGist();
+        } finally {
+            this._syncInFlight = false;
+        }
     },
 
     // ==========================================
@@ -887,8 +928,9 @@ const CloudSync = {
         this.showStatus('🔍 正在去 GitHub 翻箱倒柜...');
         
         try {
-            // 2. 请求 Gist 列表
+            // 2. 请求 Gist 列表（禁浏览器缓存，确保看到最新更新时间）
             const res = await fetch('https://api.github.com/gists', {
+                cache: 'no-store',
                 headers: { Authorization: `token ${token}` }
             });
             
@@ -896,14 +938,18 @@ const CloudSync = {
 
             const gists = await res.json();
             
-            // 3. 匹配描述 (这是识别是不是 TeleWindy 备份的关键)
-            const backup = gists.find(g => g.description === "TeleWindy Backup");
+            // 3. 匹配描述并按 updated_at 降序选最新一个；若存在多个同名备份则明确提醒。
+            const matches = (Array.isArray(gists) ? gists : [])
+                .filter(g => g && g.description === "TeleWindy Backup")
+                .sort((a, b) => Date.parse(b.updated_at || b.created_at || 0) - Date.parse(a.updated_at || a.created_at || 0));
+            const backup = matches[0];
 
             if (backup) {
                 // 4. 找到了！填入 ID 并保存
                 this.els.gistIdInput.value = backup.id;
-                localStorage.setItem(CONFIG.GIST_ID_KEY, backup.id);
-                this.showStatus(`✅ 找到啦！ID: ${backup.id.slice(0, 8)}...`);
+                this.updateGistId(backup.id);
+                const multiTip = matches.length > 1 ? `（发现 ${matches.length} 个同名备份，已自动选用最新更新的一个）` : '';
+                this.showStatus(`✅ 找到啦！ID: ${backup.id.slice(0, 8)}...${multiTip}`);
             } else {
                 // 5. 没找到
                 this.showStatus('⚠️ 没找到名为 "TeleWindy..." 的备份', true);
@@ -914,6 +960,10 @@ const CloudSync = {
     },
 
     async restoreBackup() {
+        if (this._syncInFlight) {
+            this.showStatus('已有云同步任务正在进行，请稍候...');
+            return;
+        }
 
         // --- 1. 在这里插入防手抖代码 ---
         if (!confirm('即将从云端拉取旧数据覆盖当前数据，确认覆盖吗？')) {
@@ -928,6 +978,7 @@ const CloudSync = {
 
         const mode = this.els.provider.value;
         let backupDataJSON = null;
+        this._syncInFlight = true;
 
         try {
             if (mode === 'custom') {
@@ -936,32 +987,53 @@ const CloudSync = {
                 backupDataJSON = await this._fetchFromGist(auth);
             }
 
+            // ★ 时间戳防呆：云端备份外层明文带有 backup_at，若早于本机上次同步时间则弹二次确认展示两边时间，防止旧缓存或旧设备覆盖新数据。
+            const cloudBackupAt = backupDataJSON?.backup_at || '';
+            const localLastBackupAt = localStorage.getItem(this.lastBackupAtKey) || '';
+            const cloudTs = Date.parse(cloudBackupAt);
+            const localTs = Date.parse(localLastBackupAt);
+            if (Number.isFinite(cloudTs) && Number.isFinite(localTs) && cloudTs < localTs) {
+                const proceedOlder = confirm(
+                    `⚠️ 检测到云端备份较旧！\n\n` +
+                    `云端备份时间：${this._formatBackupTimeForDisplay(cloudBackupAt)}\n` +
+                    `本机上次同步：${this._formatBackupTimeForDisplay(localLastBackupAt)}\n\n` +
+                    `确认仍要用这份较旧的云端备份覆盖当前数据吗？`
+                );
+                if (!proceedOlder) {
+                    this.showStatus('已取消恢复较旧的云端备份');
+                    return;
+                }
+            }
+
             const unlockedBackup = await this._decryptCloudBackup(backupDataJSON);
             const data = this._unwrapBackup(unlockedBackup);
 
             if (data && typeof data === 'object') {
-                await this._safeRestore(data);
+                await this._safeRestore(data, unlockedBackup?.backup_at || cloudBackupAt);
             } else {
                 throw new Error('数据格式不正确');
             }
         } catch (e) {
             this.showStatus('恢复出错: ' + e.message, true);
+        } finally {
+            this._syncInFlight = false;
         }
     },
 
     // --- 逻辑补充：安全恢复 (防内存溢出) ---
-    async _safeRestore(data) {
+    async _safeRestore(data, backupAt = '') {
         // 1. 解密配置里的 Token
         if (data.settings && data.settings.GIST_TOKEN) {
             data.settings.GIST_TOKEN = this._unmaskToken(data.settings.GIST_TOKEN);
         }
 
-        // ★ 同步地址等设备设置保存在 localStorage，恢复只替换 IndexedDB。
+        // ★ 同步地址等设备设置保存在 localStorage，恢复只替换 IndexedDB；落盘后已冻结当前页写入，尽快刷新应用最新数据。
         try {
             await Storage.importFromBackup(data);
+            if (backupAt) this._recordLastCloudBackupAt(backupAt);
             
-            this.showStatus('恢复成功！3秒后刷新');
-            setTimeout(() => location.reload(), 3000);
+            this.showStatus('恢复成功！即将刷新页面...');
+            setTimeout(() => location.reload(), 500);
 
         } catch (e) {
             if (e.name === 'QuotaExceededError') throw new Error('空间不足，恢复已取消，原数据已保留');
@@ -1008,6 +1080,7 @@ const CloudSync = {
             });
 
             if (res.ok) {
+                this._recordLastCloudBackupAt(payload.backup_at);
                 this.showStatus('私有云同步成功！' + new Date().toLocaleTimeString());
             } else {
                 throw new Error(await this._extractErrorMessage(res, '上传失败'));
@@ -1023,11 +1096,14 @@ const CloudSync = {
         if (!url) throw new Error('请输入服务器地址');
         this.showStatus('正在连接私有云...');
         const startedAt = Date.now();
+        // ★ 显式禁用 HTTP 缓存，防止浏览器或移动端 WebView 返回旧的私有云缓存包。
         const res = await fetch(url, {
             method: 'GET',
+            cache: 'no-store',
             headers: { 'Authorization': `Bearer ${password}` }
         });
         if (!res.ok) throw new Error(await this._extractErrorMessage(res, '拉取失败'));
+        this.updateCustomUrl(url);
 
         // ★ 流式读取实时展示已下载体积与网速，区分“跨境下载慢”和“下载后本地解析慢”。
         const text = await this._readResponseTextWithProgress(res, (progressText) => {
@@ -1043,7 +1119,7 @@ const CloudSync = {
         // Gist API 大文件会 truncated；分片恢复和旧版单文件恢复统一从这里兜底读取 raw_url。
         if (!file) throw new Error('Gist 备份文件不存在');
         if (file.truncated && file.raw_url) {
-            const res = await fetch(file.raw_url);
+            const res = await fetch(file.raw_url, { cache: 'no-store' });
             if (!res.ok) throw new Error('读取 Gist 原始文件失败');
             if (progressOptions && typeof progressOptions.onProgressText === 'function') {
                 return await this._readResponseTextWithProgress(res, progressOptions.onProgressText, progressOptions);
@@ -1112,6 +1188,7 @@ const CloudSync = {
 
     async _fetchGist(token, gistId) {
         const res = await fetch(`https://api.github.com/gists/${gistId}`, {
+            cache: 'no-store',
             headers: { Authorization: `token ${token}` }
         });
         if (!res.ok) throw new Error('Gist 未找到');
@@ -1206,8 +1283,9 @@ const CloudSync = {
                 const json = await res.json();
                 if (json.id) {
                     this.els.gistIdInput.value = json.id;
-                    localStorage.setItem(CONFIG.GIST_ID_KEY, json.id);
+                    this.updateGistId(json.id);
                 }
+                this._recordLastCloudBackupAt(contentData.backup_at);
                 this.showStatus(`GitHub 同步成功！${chunkText} ` + new Date().toLocaleTimeString());
             } else {
                 throw new Error(await this._extractErrorMessage(res, 'Gist 请求失败'));
@@ -1223,6 +1301,8 @@ const CloudSync = {
         
         this.showStatus('正在从 GitHub 拉取...');
         const json = await this._fetchGist(token, gistId);
+        // ★ 拉取验证有效后立即持久化当前 Gist ID，防止刷新后退回旧 ID。
+        this.updateGistId(gistId);
 
         if (json.files[this.gistManifestFileName]) {
             return await this._parseChunkedGistBackup(json, token);
@@ -1238,10 +1318,5 @@ const CloudSync = {
     }
 };
 
-// 启动初始化
-setTimeout(() => CloudSync.init(), 500);
-
-
-
-// 核心修复：HTML 里的 onclick="CloudSync.xxx()" 需要能从 window 找到云同步对象
+// 核心修复：HTML 里的 onclick="CloudSync.xxx()" 需要能从 window 找到云同步对象（初始化统一交由 UI.init() 执行，避免重复绑定）
 window.CloudSync = CloudSync;

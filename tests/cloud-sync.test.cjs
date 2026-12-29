@@ -415,3 +415,73 @@ test('上传与拉取实时进度：设置页两行/单行切换与桌面卡片�
     assert.match(h.getEl('gist-status').textContent, /^恢复成功！/);
     assert.ok(h.dbData.has(h.context.CONFIG.STORAGE_KEY));
 });
+
+test('云同步防呆加固：GET 禁用 HTTP 缓存、拉取持久化地址与 Gist ID、同名 Gist 选最新、拉取更旧备份弹二次确认', async () => {
+    const h = createHarness();
+    h.setPassphrase('guard-pass');
+
+    // 1. Gist 自动查找存在多个同名备份时：必须加 cache: no-store，按 updated_at 选最新并提示数量
+    h.getEl('sync-provider').value = 'gist';
+    h.CloudSync.toggleMode();
+    const fetchCalls = [];
+    h.setFetch(async (url, opts = {}) => {
+        fetchCalls.push({ url, cache: opts.cache });
+        return {
+            ok: true,
+            status: 200,
+            async json() {
+                return [
+                    { id: 'old_gist_1111', description: 'TeleWindy Backup', updated_at: '2026-10-01T00:00:00Z' },
+                    { id: 'new_gist_9999', description: 'TeleWindy Backup', updated_at: '2026-12-29T10:00:00Z' }
+                ];
+            }
+        };
+    });
+    await h.CloudSync.findBackup();
+    assert.equal(fetchCalls[0].cache, 'no-store');
+    assert.equal(h.getEl('gist-id-input').value, 'new_gist_9999');
+    assert.equal(h.context.localStorage.getItem(h.context.CONFIG.GIST_ID_KEY), 'new_gist_9999');
+    assert.match(h.getEl('gist-status').textContent, /发现 2 个同名备份/);
+
+    // 2. 手动修改 Gist ID / 私有云地址与拉取持久化
+    h.CloudSync.updateGistId('  manual_gist_2026  ');
+    assert.equal(h.context.localStorage.getItem(h.context.CONFIG.GIST_ID_KEY), 'manual_gist_2026');
+    h.CloudSync.updateCustomUrl('  https://new-sync.example.com/api  ');
+    assert.equal(h.context.localStorage.getItem('SYNC_CUSTOM_URL'), 'https://new-sync.example.com/api');
+
+    // 3. 私有云拉取：携带 cache: no-store，且云端 backup_at 早于本机 TW_LAST_CLOUD_BACKUP_AT 时触发旧备份确认并允许取消
+    h.getEl('sync-provider').value = 'custom';
+    h.CloudSync.toggleMode();
+    h.getEl('custom-url').value = 'https://fresh-vps.example.com/backup';
+    const olderPayload = await h.CloudSync._preparePayload();
+    olderPayload.backup_at = '2026-11-01T00:00:00.000Z';
+    h.context.localStorage.setItem(h.CloudSync.lastBackupAtKey, '2026-12-29T12:00:00.000Z');
+
+    const confirmMessages = [];
+    let confirmStep = 0;
+    h.context.confirm = (msg) => {
+        confirmMessages.push(msg);
+        confirmStep++;
+        // 第一次“确认覆盖吗？”同意，第二次“检测到云端备份较旧”点取消
+        return confirmStep === 1;
+    };
+
+    const customFetchCalls = [];
+    h.setFetch(async (url, opts = {}) => {
+        customFetchCalls.push({ url, cache: opts.cache });
+        return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            async text() { return JSON.stringify(olderPayload); }
+        };
+    });
+
+    await h.CloudSync.restoreBackup();
+    assert.equal(customFetchCalls[0].cache, 'no-store');
+    assert.equal(h.context.localStorage.getItem('SYNC_CUSTOM_URL'), 'https://fresh-vps.example.com/backup');
+    assert.equal(confirmMessages.length, 2);
+    assert.match(confirmMessages[1], /检测到云端备份较旧/);
+    assert.equal(h.getEl('gist-status').textContent, '已取消恢复较旧的云端备份');
+    assert.equal(h.dbData.size, 0);
+});

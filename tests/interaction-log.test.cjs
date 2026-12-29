@@ -273,7 +273,7 @@ function createWindowContext(sharedEnv, initialDateIso = '2026-12-27T21:30:00+08
         btoa: s => Buffer.from(s, 'binary').toString('base64'),
         indexedDB: sharedEnv.indexedDB,
         IDBKeyRange: sharedEnv.IDBKeyRange,
-        localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+        localStorage: opts.localStorage || { getItem: () => null, setItem() {}, removeItem() {} },
         setInterval(fn) { intervalCallback = fn; return 101; },
         clearInterval() { intervalCallback = null; },
         setTimeout(fn) { fn(); return 1; },
@@ -856,4 +856,117 @@ test('仅恢复聊天、记忆等交互数据：完整恢复聊天/群聊/记忆
     const conflictRes = await staleWin.Storage.saveContacts();
     assert.equal(conflictRes.conflict, true);
     assert.equal((await activeWin.DB.get('teleWindy_char_data_v1'))[0].name, '沈星回');
+});
+
+test('修复回归：patchSettings 不洗白打开弹窗旧页的版本号、不冲掉同页排队保存，支持冻结页唤醒对齐与恢复后冻结写库', async () => {
+    const env = createSharedEnvironment();
+    env.backingMap.set('teleWindy_settings_v1', {
+        THEME: 'dark',
+        WALLPAPER: 'data:image/png;base64,OLD_WP',
+        API_PRESETS: [{ name: '上古预设', url: 'https://old.example', key: 'k0', model: 'm0' }]
+    });
+
+    // 1. 旧窗口 A 打开设置弹窗后滞留，新窗口 B 更新预设与壁纸
+    const staleModalWin = createWindowContext(env, '2026-12-28T10:00:00+08:00', { frozenBroadcast: true });
+    const activeWin = createWindowContext(env, '2026-12-28T12:00:00+08:00');
+    await staleModalWin.Storage.load();
+    await activeWin.Storage.load();
+
+    // 模拟旧窗口 A 主设置弹窗处于打开状态
+    staleModalWin.mainModalEl._hidden = false;
+
+    activeWin.STATE.settings.API_PRESETS = [{ name: '最新主力预设', url: 'https://new.example', key: 'k1', model: 'm1' }];
+    activeWin.STATE.settings.WALLPAPER = 'data:image/png;base64,NEW_WP';
+    const saveOk = await activeWin.Storage.saveSettings();
+    assert.equal(saveOk.conflict, false);
+
+    // 1a. 旧窗口 A 在弹窗开启状态下触发后台 patchSettings（例如天气刷新或主动消息唤醒）
+    const revBeforePatch = staleModalWin.Storage._keyRevs[staleModalWin.CONFIG.SETTINGS_KEY];
+    await staleModalWin.Storage.patchSettings(latest => {
+        latest.WORLD_SENSE_WEATHER_CACHE = { cityName: '上海', weatherText: '晴' };
+    });
+    // 版本号严禁被洗白推进到磁盘最新 rev！
+    assert.equal(staleModalWin.Storage._keyRevs[staleModalWin.CONFIG.SETTINGS_KEY], revBeforePatch);
+
+    // 1b. 旧窗口 A 尝试提交旧弹窗里的上古预设和壁纸 -> 必须被 _saveGuarded 拦住并返回 conflict: true！
+    const saveConflict = await staleModalWin.Storage.saveSettings();
+    assert.equal(saveConflict.conflict, true);
+    const diskAfterConflict = await activeWin.DB.get('teleWindy_settings_v1');
+    assert.equal(diskAfterConflict.API_PRESETS[0].name, '最新主力预设');
+    assert.equal(diskAfterConflict.WALLPAPER, 'data:image/png;base64,NEW_WP');
+    assert.equal(diskAfterConflict.WORLD_SENSE_WEATHER_CACHE.weatherText, '晴');
+
+    // 2. 同页竞态保护：最新页先发 patchSettings，在事务完成前用户同步修改 STATE.settings 并排队 saveSettings，patchSettings 不得抹掉用户刚改的预设
+    const patchPromise = activeWin.Storage.patchSettings(latest => {
+        latest.WORLD_SENSE_WEATHER_CACHE = { cityName: '北京', weatherText: '多云' };
+    });
+    activeWin.STATE.settings.API_PRESETS.push({ name: '刚刚新增的预设', url: 'https://added.example', key: 'k2', model: 'm2' });
+    const queuedSavePromise = activeWin.Storage.saveSettings();
+    await Promise.all([patchPromise, queuedSavePromise]);
+
+    const diskAfterRace = await activeWin.DB.get('teleWindy_settings_v1');
+    assert.equal(diskAfterRace.API_PRESETS.length, 2);
+    assert.equal(diskAfterRace.API_PRESETS[1].name, '刚刚新增的预设');
+    assert.equal(diskAfterRace.WORLD_SENSE_WEATHER_CACHE.cityName, '北京');
+
+    // 3. 冻结旧窗口切回前台 / 打开设置前调用 syncStaleKeysFromDB，立即对齐最新磁盘设置
+    const frozenWin = createWindowContext(env, '2026-12-28T10:00:00+08:00', { frozenBroadcast: true });
+    await frozenWin.Storage.load();
+    frozenWin.Storage._keyRevs[frozenWin.CONFIG.SETTINGS_KEY] = 0;
+    frozenWin.STATE.settings.API_PRESETS = [{ name: '冻结前的旧内存' }];
+    const synced = await frozenWin.Storage.syncStaleKeysFromDB([frozenWin.CONFIG.SETTINGS_KEY]);
+    assert.equal(synced, true);
+    assert.equal(frozenWin.STATE.settings.API_PRESETS.length, 2);
+    assert.equal(frozenWin.STATE.settings.API_PRESETS[1].name, '刚刚新增的预设');
+
+    // 4. 备份恢复落盘后立即冻结当前页一切 DB 写入，阻止刷新前定时器或误点覆盖新库
+    const backup = await activeWin.Storage.exportAllForBackup();
+    await frozenWin.Storage.importFromBackup(backup);
+    assert.equal(frozenWin.Storage._frozenForReload, true);
+    frozenWin.STATE.settings.API_PRESETS = [{ name: '刷新前误点写入的污染配置' }];
+    const frozenSaveRes = await frozenWin.Storage.saveSettings();
+    assert.equal(frozenSaveRes.frozen, true);
+    await frozenWin.DB.set('teleWindy_settings_v1', { API_PRESETS: [{ name: '裸DB写入也应被拦截' }] });
+    const diskAfterFrozenWrites = await activeWin.DB.get('teleWindy_settings_v1');
+    assert.equal(diskAfterFrozenWrites.API_PRESETS.length, 2);
+    assert.equal(diskAfterFrozenWrites.API_PRESETS[0].name, '最新主力预设');
+});
+
+test('修复回归：Storage.load 确认 IDB 已有数据后自动清理 localStorage 上古迁移残留，且完整保留现役云同步键', async () => {
+    const env = createSharedEnvironment();
+    env.backingMap.set('teleWindy_settings_v1', { THEME: 'dark', WALLPAPER: 'data:image/png;base64,CURRENT' });
+    env.backingMap.set('teleWindy_char_data_v1', [{ id: 'c1', name: '小真蛸', history: [] }]);
+    env.backingMap.set('teleWindy_world_info_v2', [{ id: 'b1', name: '默认世界书', entries: [] }]);
+
+    const lsMap = new Map([
+        ['teleWindy_settings_v1', '{"WALLPAPER":"ancient-ls.jpg"}'],
+        ['fs_wallpaper', 'ancient-fs-wallpaper.jpg'],
+        ['fs_user_avatar', 'ancient-avatar.jpg'],
+        ['teleWindy_char_data_v1', '[{"id":"old"}]'],
+        ['teleWindy_world_info_v2', '[]'],
+        ['teleWindy_world_info_v1', '[]'],
+        ['SYNC_MODE', 'custom'],
+        ['SYNC_CUSTOM_URL', 'https://sync.example.com/api/data'],
+        ['telewindy-gist-id', 'gist_keep_me']
+    ]);
+    const mockLs = {
+        getItem: k => lsMap.has(k) ? lsMap.get(k) : null,
+        setItem: (k, v) => lsMap.set(k, String(v)),
+        removeItem: k => lsMap.delete(k)
+    };
+
+    const win = createWindowContext(env, '2026-12-29T20:00:00+08:00', { localStorage: mockLs });
+    await win.Storage.load();
+
+    // 上古迁移键全部清理完毕
+    assert.equal(lsMap.has('teleWindy_settings_v1'), false);
+    assert.equal(lsMap.has('fs_wallpaper'), false);
+    assert.equal(lsMap.has('fs_user_avatar'), false);
+    assert.equal(lsMap.has('teleWindy_char_data_v1'), false);
+    assert.equal(lsMap.has('teleWindy_world_info_v2'), false);
+    assert.equal(lsMap.has('teleWindy_world_info_v1'), false);
+    // 现役设备同步键完好保留
+    assert.equal(lsMap.get('SYNC_MODE'), 'custom');
+    assert.equal(lsMap.get('SYNC_CUSTOM_URL'), 'https://sync.example.com/api/data');
+    assert.equal(lsMap.get('telewindy-gist-id'), 'gist_keep_me');
 });

@@ -17,6 +17,7 @@
 //
 // 2. STORAGE SERVICE
 //   - Storage.load(): 读取设置、桌面互动日志、联系人、世界书、心迹、TO DO、倒数日等数据，并初始化跨窗口版本同步
+//   - Storage.syncStaleKeysFromDB(keys): 切回前台或打开设置前轻量核对版本元数据，补同步冻结期间漏收的变更
 //   - Storage.patchSettings(patcher): 供天气缓存、主动消息运行态等后台任务局部更新 settings，绝不覆写用户预设与外观配置
 //   - Storage.importSettingsOnlyFromBackup(rawData): 仅从备份恢复全局设置、所有预设与桌面互动日志（完整保留现有聊天与记忆等业务数据）
 //   - Storage.importInteractionDataOnlyFromBackup(rawData): 仅从备份恢复聊天、群聊、记忆、心笺、心迹、论坛、世界书等全部交互内容数据（完整保留现有全局设置与预设）
@@ -93,6 +94,7 @@ const DB = {
 
     // ★ 前台时长只提交增量；读与累加在同一事务内，多标签快速切换不会覆盖彼此的记录。
     async addDurations(deltas) {
+        if (typeof Storage !== 'undefined' && Storage._frozenForReload) return;
         const db = await this.open();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(this.storeName, 'readwrite');
@@ -112,6 +114,7 @@ const DB = {
 
     // ★ 桌面互动日志只提交单日增量；读与累加在同一 readwrite 事务内完成，多窗口并存绝不互相冲掉历史数据。
     async addDesktopActivity(key, dateKey, delta = 1) {
+        if (typeof Storage !== 'undefined' && Storage._frozenForReload) return null;
         if (!key || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || '')) || !Number.isFinite(delta) || delta <= 0) {
             return null;
         }
@@ -142,6 +145,7 @@ const DB = {
 
     // ★ 默认统一等待 tx.oncomplete 真正提交磁盘后才返回成功；防止 put 刚进队列就提前弹窗“已保存”，实则因配额/中止回滚。
     async set(key, value, waitForCommit = true) {
+        if (typeof Storage !== 'undefined' && Storage._frozenForReload) return;
         const db = await this.open();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(this.storeName, 'readwrite');
@@ -162,6 +166,9 @@ const DB = {
     //   在同一 readwrite 事务内先核对磁盘最新版本号 diskRev；
     //   若 expectedRev < diskRev（当前标签页是未刷新的旧内存快照），直接拒绝覆盖并读回磁盘最新值供本页对齐。
     async guardedSet(key, value, revMetaKey, expectedRev) {
+        if (typeof Storage !== 'undefined' && Storage._frozenForReload) {
+            return { conflict: false, nextRev: typeof expectedRev === 'number' ? expectedRev : 1, frozen: true };
+        }
         if (!revMetaKey || typeof expectedRev !== 'number') {
             await this.set(key, value, true);
             return { conflict: false, nextRev: 1 };
@@ -223,19 +230,22 @@ const DB = {
 
     // ★ 同事务局部更新对象记录：先从磁盘读出最新对象，仅修改指定运行态子字段并递增版本号，绝不用当前标签页旧快照覆盖其它字段。
     async patchRecord(key, revMetaKey, patcher, fallbackBase = {}) {
+        if (typeof Storage !== 'undefined' && Storage._frozenForReload) return null;
         if (!this._canUseTransaction()) {
             const diskVal = await this.get(key);
             const base = diskVal && typeof diskVal === 'object' && !Array.isArray(diskVal) ? diskVal : fallbackBase;
             const nextValue = { ...base };
             patcher(nextValue);
+            let prevDiskRev = 0;
             let nextRev = 1;
             await this.set(key, nextValue, true);
             if (revMetaKey) {
                 const rawMeta = (await this.get(revMetaKey)) || {};
-                nextRev = Math.max(0, Math.floor(Number(rawMeta[key] || 0))) + 1;
+                prevDiskRev = Math.max(0, Math.floor(Number(rawMeta[key] || 0)));
+                nextRev = prevDiskRev + 1;
                 await this.set(revMetaKey, { ...rawMeta, [key]: nextRev }, true);
             }
-            return { nextValue, nextRev };
+            return { nextValue, prevDiskRev, nextRev };
         }
         const db = await this.open();
         return new Promise((resolve, reject) => {
@@ -253,7 +263,7 @@ const DB = {
 
                 if (!revMetaKey) {
                     store.put(nextValue, key);
-                    result = { nextValue, nextRev: 1 };
+                    result = { nextValue, prevDiskRev: 0, nextRev: 1 };
                     return;
                 }
 
@@ -262,10 +272,11 @@ const DB = {
                     const rawMeta = metaReq.result && typeof metaReq.result === 'object' && !Array.isArray(metaReq.result)
                         ? metaReq.result
                         : {};
-                    const nextRev = Math.max(0, Math.floor(Number(rawMeta[key] || 0))) + 1;
+                    const prevDiskRev = Math.max(0, Math.floor(Number(rawMeta[key] || 0)));
+                    const nextRev = prevDiskRev + 1;
                     store.put(nextValue, key);
                     store.put({ ...rawMeta, [key]: nextRev }, revMetaKey);
-                    result = { nextValue, nextRev };
+                    result = { nextValue, prevDiskRev, nextRev };
                 };
                 metaReq.onerror = () => reject(metaReq.error);
             };
@@ -397,6 +408,8 @@ const Storage = {
     _keyRevs: {},
     _deferredReloadKeys: new Set(),
     _revGuardReady: false,
+    // ★ 备份恢复落盘并等待页面刷新期间冻结当前页一切 DB 写入，防止定时器或误点覆盖刚恢复的数据。
+    _frozenForReload: false,
     _tabId: `tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     _syncChannel: null,
 
@@ -572,9 +585,39 @@ const Storage = {
         });
     },
 
+    // ★ 切回前台或打开主设置前轻量核对本机版本元数据：弥补后台冻结期间丢失的 BroadcastChannel 通知，平时无变更时 0 大包读取。
+    async syncStaleKeysFromDB(keys = [CONFIG.SETTINGS_KEY]) {
+        if (this._frozenForReload || !this._revGuardReady || !CONFIG.STORAGE_REV_KEY) return false;
+        const targetKeys = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
+        if (!targetKeys.length) return false;
+
+        let revMeta = null;
+        try {
+            revMeta = await DB.get(CONFIG.STORAGE_REV_KEY);
+        } catch (error) {
+            console.warn('[Storage] 核对版本元数据失败:', error);
+            return false;
+        }
+        if (!revMeta || typeof revMeta !== 'object' || Array.isArray(revMeta)) return false;
+
+        let anySynced = false;
+        for (const key of targetKeys) {
+            const diskRev = Math.max(0, Math.floor(Number(revMeta[key] || 0)));
+            const localRev = Math.floor(Number(this._keyRevs[key] ?? 0));
+            if (diskRev > localRev) {
+                const synced = await this.reloadKeyFromDB(key);
+                if (synced) anySynced = true;
+            }
+        }
+        return anySynced;
+    },
+
     // ★ 受版本世代锁保护的通用写库入口：
     //   若当前标签页长期未刷新、版本号落后于磁盘（expectedRev < diskRev），立即拦截覆盖并将磁盘最新数据拉回本页内存。
     async _saveGuarded(key, valueGetter, onConflictSync, options = {}) {
+        if (this._frozenForReload) {
+            return { conflict: false, frozen: true };
+        }
         if (!this._revGuardReady || !CONFIG.STORAGE_REV_KEY || !Object.hasOwn(this._keyRevs, key)) {
             const val = typeof valueGetter === 'function' ? valueGetter() : valueGetter;
             await DB.set(key, val, true);
@@ -617,6 +660,7 @@ const Storage = {
     //   在同一事务内基于磁盘最新 settings 只改运行态子字段，物理上绝不覆盖其他窗口刚整理好的 API_PRESETS / 请求体预设 / CSS。
     async patchSettings(patcher) {
         if (typeof patcher !== 'function') return STATE.settings;
+        if (this._frozenForReload) return STATE.settings;
         if (!this._revGuardReady || !CONFIG.STORAGE_REV_KEY) {
             patcher(STATE.settings);
             await DB.set(CONFIG.SETTINGS_KEY, STATE.settings, true);
@@ -624,6 +668,8 @@ const Storage = {
         }
 
         return this._enqueueKeyWrite(CONFIG.SETTINGS_KEY, async () => {
+            if (this._frozenForReload) return STATE.settings;
+            const localRev = Math.floor(Number(this._keyRevs[CONFIG.SETTINGS_KEY] ?? 0));
             const res = await DB.patchRecord(
                 CONFIG.SETTINGS_KEY,
                 CONFIG.STORAGE_REV_KEY,
@@ -636,13 +682,20 @@ const Storage = {
                 { ...CONFIG.DEFAULT, ...STATE.settings }
             );
             if (res && res.nextValue) {
-                if (!this._isSettingsModalEditing()) {
+                const prevDiskRev = Math.max(0, Math.floor(Number(res.prevDiskRev ?? 0)));
+                if (localRev >= prevDiskRev) {
+                    // ★ 本页原本就是磁盘最新态：只在内存原地应用运行态补丁，不整包替换 STATE.settings，避免冲掉同页正排队等待 saveSettings() 的最新修改。
+                    patcher(STATE.settings);
+                    this._keyRevs[CONFIG.SETTINGS_KEY] = res.nextRev;
+                } else if (!this._isSettingsModalEditing()) {
+                    // ★ 本页已落后于磁盘且主设置弹窗未打开：同步最新磁盘配置并刷新界面后再推进版本号。
                     this._applyLoadedSettingsToMemory(res.nextValue);
+                    this._keyRevs[CONFIG.SETTINGS_KEY] = res.nextRev;
+                    this._refreshUIAfterKeySync(CONFIG.SETTINGS_KEY);
                 } else {
-                    // 设置弹窗正在编辑草稿时只把补丁同步到当前内存对应子项，不冲掉用户未保存表单
+                    // ★ 本页已落后于磁盘且主设置弹窗正开着：只补内存运行态子项，严禁推进 _keyRevs[SETTINGS_KEY]，保留落后版本号供 _saveGuarded 拦截旧页覆盖。
                     patcher(STATE.settings);
                 }
-                this._keyRevs[CONFIG.SETTINGS_KEY] = res.nextRev;
                 this._broadcastKeyUpdate(CONFIG.SETTINGS_KEY, res.nextRev);
             }
             return STATE.settings;
@@ -790,6 +843,7 @@ const Storage = {
         // ------------------------------------------------
         // 0. 初始化跨标签页版本世代锁与同步通道
         // ------------------------------------------------
+        this._frozenForReload = false;
         this._keyRevs = {};
         this._revGuardReady = false;
         let initialRevs = {};
@@ -820,12 +874,19 @@ const Storage = {
         // ------------------------------------------------
         // 优先从 IDB 读取
         let loadedSettings = await DB.get(CONFIG.SETTINGS_KEY);
+        const hadIdbSettings = Boolean(loadedSettings && typeof loadedSettings === 'object');
+        let migratedSettingsFromLs = false;
 
         // [数据迁移]: 如果 IDB 为空，尝试从 LocalStorage 读取旧数据
         if (!loadedSettings) {
             const lsSettings = localStorage.getItem(CONFIG.SETTINGS_KEY);
             if (lsSettings) {
-                try { loadedSettings = JSON.parse(lsSettings); } catch (e) {}
+                try {
+                    loadedSettings = JSON.parse(lsSettings);
+                    if (loadedSettings && typeof loadedSettings === 'object') {
+                        migratedSettingsFromLs = true;
+                    }
+                } catch (e) {}
             }
         }
         loadedSettings = loadedSettings || {};
@@ -889,16 +950,28 @@ const Storage = {
         }
 
         // 兼容旧头像壁纸 (同样检查 LocalStorage)
-        // 注意：一旦保存过一次新版，这些旧数据其实就不需要了，但为了安全保留检查
         if (Object.keys(loadedSettings).length === 0) {
             const oldUserAvatar = localStorage.getItem('fs_user_avatar');
             const oldWallpaper = localStorage.getItem('fs_wallpaper');
-            if (oldUserAvatar) STATE.settings.USER_AVATAR = oldUserAvatar;
-            if (oldWallpaper) STATE.settings.WALLPAPER = oldWallpaper;
+            if (oldUserAvatar) {
+                STATE.settings.USER_AVATAR = oldUserAvatar;
+                migratedSettingsFromLs = true;
+            }
+            if (oldWallpaper) {
+                STATE.settings.WALLPAPER = oldWallpaper;
+                migratedSettingsFromLs = true;
+            }
         }
 
-        // ★ 初始主题的落库放在旧头像/壁纸迁移之后，避免迁移值还没写进 STATE 就被保存。
-        if (cssPresetSeeded) await this.saveSettings();
+        // ★ 初始主题与旧版 localStorage 迁移的落库放在旧头像/壁纸检查之后，落盘完成后立即清理上古 localStorage 残留，杜绝异常时复活旧配置。
+        if (cssPresetSeeded || migratedSettingsFromLs) await this.saveSettings();
+        if (hadIdbSettings || migratedSettingsFromLs) {
+            try {
+                localStorage.removeItem?.(CONFIG.SETTINGS_KEY);
+                localStorage.removeItem?.('fs_user_avatar');
+                localStorage.removeItem?.('fs_wallpaper');
+            } catch (_) {}
+        }
 
         // ★ 桌面互动日志独立加载、旧字段迁移与一次性历史请求次数保守回填。
         try {
@@ -912,12 +985,17 @@ const Storage = {
         // 2. 加载联系人 (Contacts)
         // ------------------------------------------------
         let contactsData = await DB.get(CONFIG.STORAGE_KEY);
+        const hadIdbContacts = Array.isArray(contactsData);
+        let migratedContactsFromLs = false;
         
         // [数据迁移]: IDB 无数据，尝试读取 LS
         if (!contactsData) {
             const lsContacts = localStorage.getItem(CONFIG.STORAGE_KEY);
             if (lsContacts) {
-                try { contactsData = JSON.parse(lsContacts); } catch (e) {}
+                try {
+                    contactsData = JSON.parse(lsContacts);
+                    if (Array.isArray(contactsData)) migratedContactsFromLs = true;
+                } catch (e) {}
             }
         }
 
@@ -947,7 +1025,11 @@ const Storage = {
         STATE.contacts.forEach(contact => (contact.history || []).forEach(message => {
             if (ChatBubbles.ensure(message)) bubbleMigrationChanged = true;
         }));
-        if (bubbleMigrationChanged) await DB.set(CONFIG.STORAGE_KEY, STATE.contacts);
+        if (bubbleMigrationChanged || migratedContactsFromLs) await DB.set(CONFIG.STORAGE_KEY, STATE.contacts);
+        // ★ IndexedDB 已有联系人数据或迁移落盘后，清理旧时代 localStorage 联系人残留。
+        if (hadIdbContacts || migratedContactsFromLs) {
+            try { localStorage.removeItem?.(CONFIG.STORAGE_KEY); } catch (_) {}
+        }
 
         // 兜底默认联系人
         if (STATE.contacts.length === 0) {
@@ -965,17 +1047,29 @@ const Storage = {
         // 3. ★★★ 加载世界书 (World Info)
         // ------------------------------------------------
         let wiData = await DB.get(CONFIG.WORLD_INFO_KEY);
+        const hadIdbWi = Boolean(wiData);
+        let migratedWiV2FromLs = false;
 
         // [数据迁移]: IDB 无数据，尝试读取 LS 的 V2 数据
         if (!wiData) {
             const lsWiV2 = localStorage.getItem(CONFIG.WORLD_INFO_KEY);
             if (lsWiV2) {
-                try { wiData = JSON.parse(lsWiV2); } catch (e) {}
+                try {
+                    wiData = JSON.parse(lsWiV2);
+                    if (wiData) migratedWiV2FromLs = true;
+                } catch (e) {}
             }
         }
 
         if (wiData) {
             STATE.worldInfoBooks = wiData;
+            if (migratedWiV2FromLs) await this.saveWorldInfo();
+            if (hadIdbWi || migratedWiV2FromLs) {
+                try {
+                    localStorage.removeItem?.(CONFIG.WORLD_INFO_KEY);
+                    localStorage.removeItem?.('teleWindy_world_info_v1');
+                } catch (_) {}
+            }
         } else {
             // [旧版迁移]: 检查 LS 中的 V1 数据 (散乱条目)
             const wiRawV1 = localStorage.getItem('teleWindy_world_info_v1');
@@ -994,8 +1088,9 @@ const Storage = {
                             entries: oldEntries
                         };
                         STATE.worldInfoBooks.push(defaultBook);
-                        // 立即保存到 IDB 以完成迁移
+                        // 立即保存到 IDB 以完成迁移，并清理旧版 localStorage 残留
                         await this.saveWorldInfo();
+                        try { localStorage.removeItem?.('teleWindy_world_info_v1'); } catch (_) {}
                     }
                 } catch (e) {
                     console.error("Migration failed", e);
@@ -1145,12 +1240,12 @@ const Storage = {
         );
     },
 
-    // 保存设置（用户显式修改配置/预设时调用；受跨标签页版本世代锁保护）
+    // 保存设置（用户显式修改配置/预设时调用；受跨标签页版本世代锁保护，返回 { conflict } 供调用方判断是否落盘）
     async saveSettings(options = {}) {
         if (STATE.settings && Object.hasOwn(STATE.settings, 'DESKTOP_ACTIVITY')) {
             delete STATE.settings.DESKTOP_ACTIVITY;
         }
-        await this._saveGuarded(
+        return await this._saveGuarded(
             CONFIG.SETTINGS_KEY,
             () => STATE.settings,
             (latest) => this._applyLoadedSettingsToMemory(latest),
@@ -1256,6 +1351,8 @@ const Storage = {
         // ★ 手动导入和云端恢复共用此处。旧备份没有论坛记录时不增加迁移步骤。
         if (typeof ForumRules !== 'undefined') ForumRules.validateBackup(entries);
         await DB.replaceAll(entries, CONFIG.STORAGE_REV_KEY || '');
+        // ★ 整库恢复落盘后立即冻结当前页一切 DB 写入，防止刷新前的定时器、pagehide 或误点把旧内存写回新库。
+        this._frozenForReload = true;
         if (this._syncChannel) {
             try { this._syncChannel.postMessage({ type: 'full_restore', tabId: this._tabId }); } catch (_) {}
         }
@@ -1364,6 +1461,8 @@ const Storage = {
         STATE.desktopActivity = mergedActivity;
         STATE.desktopActivityRenderedDate = '';
         this._keyRevs[CONFIG.SETTINGS_KEY] = nextSettingsRev;
+        // ★ 仅恢复设置落盘后立即冻结当前页写库，等待 location.reload() 应用最新配置。
+        this._frozenForReload = true;
         this._broadcastKeyUpdate(CONFIG.SETTINGS_KEY, nextSettingsRev);
         if (CONFIG.DESKTOP_ACTIVITY_KEY) {
             this._broadcastKeyUpdate(CONFIG.DESKTOP_ACTIVITY_KEY, Date.now());
@@ -1575,6 +1674,8 @@ const Storage = {
             db.close?.();
         }
 
+        // ★ 交互数据恢复落盘后立即冻结当前页写库，等待页面刷新加载新数据。
+        this._frozenForReload = true;
         if (this._syncChannel) {
             try { this._syncChannel.postMessage({ type: 'full_restore', tabId: this._tabId }); } catch (_) {}
         }

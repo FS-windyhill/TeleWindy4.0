@@ -197,9 +197,9 @@ test('保存文字和视觉预设时保留地址原文，并分别保存接口�
         const start = source.lastIndexOf('\n', i) + 1;
         return source.slice(start, j);
     };
-    const app = vm.runInContext('({' + method('async handleSavePreset') + method('handleSaveVisionPreset') + '})', context);
+    const app = vm.runInContext('({' + method('async handleSavePreset') + method('async handleSaveVisionPreset') + '})', context);
     await app.handleSavePreset();
-    app.handleSaveVisionPreset();
+    await app.handleSaveVisionPreset();
     assert.equal(state.settings.API_PRESETS[0].url, 'API.EXAMPLE.COM/V1');
     assert.equal(state.settings.API_PRESETS[0].apiType, 'claude');
     assert.equal(state.settings.VISION_PRESETS[0].url, 'VISION.EXAMPLE.COM/v1beta/models');

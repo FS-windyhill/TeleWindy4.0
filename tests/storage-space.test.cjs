@@ -58,7 +58,9 @@ test('首次扫描已有 IndexedDB 记录，饼图分类之和等于数据总估
     const forum = { title: '旧帖', body: '这段文字只应计入兴趣论坛' };
     const records = [['contacts', contacts], ['settings', { theme: 'dark' }], ['TW_FORUM_V1:b:post:p', forum]];
     const { manager, context } = createManager({ contacts });
+    let closedCount = 0;
     context.DB.open = async () => ({
+        close() { closedCount++; },
         transaction() {
             const tx = { objectStore() { return {
                 openCursor() {
@@ -79,6 +81,7 @@ test('首次扫描已有 IndexedDB 记录，饼图分类之和等于数据总估
         }
     });
     const totals = await manager.scan();
+    assert.equal(closedCount, 1);
     assert.equal(totals[0], manager.bytes(image));
     assert.ok(totals[1] > 0);
     assert.equal(totals[manager.labels.indexOf('兴趣论坛')], manager.bytes(forum));
@@ -119,4 +122,25 @@ test('二次确认取消后不写数据库，原图和选择弹窗保持不变',
     assert.equal(getSaved(), null);
     assert.equal(context.STATE.contacts, contacts);
     assert.equal(contacts[0].history[0].images[0], image);
+});
+
+test('存在 Storage 版本世代锁时清理原图走 _saveGuarded，避免旧窗口覆盖新消息', async () => {
+    const image = 'data:image/png;base64,YQ==';
+    const contacts = [{ id: 'a', history: [{ images: [image], image_description: '一只猫' }] }];
+    const { manager, context, getSaved } = createManager({ contacts });
+    let guardedKey = null;
+    let guardedValue = null;
+    context.Storage = {
+        async _saveGuarded(key, valueGetter) {
+            guardedKey = key;
+            guardedValue = valueGetter();
+            return { conflict: false, nextRev: 2 };
+        }
+    };
+    await manager.cleanSelected();
+    assert.equal(guardedKey, 'contacts');
+    assert.equal(guardedValue[0].history[0].images, null);
+    assert.equal(guardedValue[0].history[0].isImageExpired, true);
+    assert.equal(getSaved(), null);
+    assert.equal(context.STATE.contacts, guardedValue);
 });
