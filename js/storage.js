@@ -507,6 +507,7 @@ const Storage = {
                 App.renderDesktopSignature?.();
                 App.renderDesktopSwitches?.();
                 App.updateDesktopClock?.();
+                App.syncDailyLogToggles?.();
             }
         } else if (key === CONFIG.DESKTOP_ACTIVITY_KEY) {
             if (STATE.currentMainView === 'desktop' && typeof App !== 'undefined' && typeof App.renderDesktopActivity === 'function') {
@@ -519,6 +520,12 @@ const Storage = {
             if (typeof UI !== 'undefined') UI.renderContacts?.();
             if (globalThis.GroupChat?.currentId) {
                 globalThis.GroupChat.renderMessages?.(globalThis.GroupChat.currentId);
+            }
+        } else if (key === CONFIG.DAILY_LOGS_KEY) {
+            if (typeof App !== 'undefined' && typeof document !== 'undefined') {
+                if (document.getElementById('view-daily-log')?.style?.display === 'flex') {
+                    App.renderDailyLogPage?.();
+                }
             }
         } else if (key === CONFIG.XI_SHI_KEY) {
             if (typeof XiShi !== 'undefined' && typeof document !== 'undefined') {
@@ -571,6 +578,8 @@ const Storage = {
                 STATE.characterSchedules = latestValue;
             } else if (key === CONFIG.CHARACTER_MEMORIES_KEY && Array.isArray(latestValue)) {
                 STATE.characterMemories = latestValue;
+            } else if (key === CONFIG.DAILY_LOGS_KEY && latestValue && typeof latestValue === 'object' && !Array.isArray(latestValue)) {
+                STATE.dailyLogs = latestValue;
             } else if (key === CONFIG.CHARACTER_HEART_NOTES_KEY && Array.isArray(latestValue)) {
                 STATE.characterHeartNotes = latestValue;
             } else if (key === CONFIG.XI_SHI_KEY && Array.isArray(latestValue)) {
@@ -861,7 +870,7 @@ const Storage = {
             CONFIG.SETTINGS_KEY, CONFIG.STORAGE_KEY, CONFIG.GROUP_CHAT_KEY, CONFIG.WORLD_INFO_KEY,
             CONFIG.MOMENTS_KEY, CONFIG.MOMENTS_SETTINGS_KEY, CONFIG.TODO_PLANS_KEY,
             CONFIG.COUNTDOWN_DAYS_KEY, CONFIG.CHARACTER_SCHEDULES_KEY,
-            CONFIG.CHARACTER_MEMORIES_KEY, CONFIG.CHARACTER_HEART_NOTES_KEY, CONFIG.XI_SHI_KEY
+            CONFIG.CHARACTER_MEMORIES_KEY, CONFIG.DAILY_LOGS_KEY, CONFIG.CHARACTER_HEART_NOTES_KEY, CONFIG.XI_SHI_KEY
         ].filter(Boolean);
         for (const k of trackedKeys) {
             this._keyRevs[k] = Math.max(0, Math.floor(Number(initialRevs[k] || 0)));
@@ -1168,13 +1177,21 @@ const Storage = {
 
             const characterHeartNotes = await DB.get(CONFIG.CHARACTER_HEART_NOTES_KEY);
             STATE.characterHeartNotes = Array.isArray(characterHeartNotes) ? characterHeartNotes : [];
+
+            const dailyLogs = await DB.get(CONFIG.DAILY_LOGS_KEY);
+            STATE.dailyLogs = (dailyLogs && typeof dailyLogs === 'object' && !Array.isArray(dailyLogs)) ? dailyLogs : {};
+            // ★ 生成中只是前端运行态；刷新/重开后重置为 false，避免某日卡死在生成中。
+            Object.values(STATE.dailyLogs).forEach(record => {
+                if (record && typeof record === 'object') record.isGenerating = false;
+            });
         } catch (e) {
-            console.warn("读取 TO DO / 倒数日 / 角色日程 / 角色记忆数据失败 (可能是第一次运行):", e);
+            console.warn("读取 TO DO / 倒数日 / 角色日程 / 角色记忆 / 每日记录数据失败 (可能是第一次运行):", e);
             STATE.todoPlans = [];
             STATE.countdownDays = [];
             STATE.characterSchedules = [];
             STATE.characterMemories = [];
             STATE.characterHeartNotes = [];
+            STATE.dailyLogs = {};
         }
         // ★ 夕拾独立加载，旧备份缺字段时默认为空；其它探索数据异常也不清掉已存收藏。
         try {
@@ -1307,6 +1324,7 @@ const Storage = {
             CONFIG.MOMENTS_KEY, CONFIG.TODO_PLANS_KEY, CONFIG.COUNTDOWN_DAYS_KEY, CONFIG.CHARACTER_SCHEDULES_KEY,
             CONFIG.CHARACTER_MEMORIES_KEY, CONFIG.CHARACTER_HEART_NOTES_KEY, CONFIG.XI_SHI_KEY]);
         const objectKeys = new Set([CONFIG.SETTINGS_KEY, CONFIG.DESKTOP_ACTIVITY_KEY, CONFIG.MOMENTS_SETTINGS_KEY, CONFIG.POMODORO_KEY,
+            CONFIG.DAILY_LOGS_KEY,
             CONFIG.MAIN_CONTEXT_LOG_KEY, CONFIG.AGENT_CONTEXT_LOG_KEY, CONFIG.PROACTIVE_CONTEXT_LOG_KEY]);
         const entries = Object.entries(data).filter(([key]) =>
             (!CONFIG.STORAGE_REV_KEY || key !== CONFIG.STORAGE_REV_KEY)
@@ -1497,7 +1515,8 @@ const Storage = {
         ].filter(Boolean));
         const interactionObjectKeys = new Set([
             CONFIG.MOMENTS_SETTINGS_KEY,
-            CONFIG.POMODORO_KEY
+            CONFIG.POMODORO_KEY,
+            CONFIG.DAILY_LOGS_KEY
         ].filter(Boolean));
         const forumPrefix = (typeof ForumStorage !== 'undefined' && ForumStorage.prefix)
             ? ForumStorage.prefix
@@ -1785,6 +1804,23 @@ const Storage = {
             CONFIG.CHARACTER_MEMORIES_KEY,
             () => STATE.characterMemories,
             (latest) => { if (Array.isArray(latest)) STATE.characterMemories = latest; }
+        );
+    },
+
+    // ★ 保存探索页每日记录字典（按自然日 YYYY-MM-DD 索引）。
+    async saveDailyLogs() {
+        if (!CONFIG.DAILY_LOGS_KEY) {
+            console.error("CONFIG.DAILY_LOGS_KEY 未定义！请检查配置。");
+            return;
+        }
+        await this._saveGuarded(
+            CONFIG.DAILY_LOGS_KEY,
+            () => STATE.dailyLogs,
+            (latest) => {
+                if (latest && typeof latest === 'object' && !Array.isArray(latest)) {
+                    STATE.dailyLogs = latest;
+                }
+            }
         );
     },
 

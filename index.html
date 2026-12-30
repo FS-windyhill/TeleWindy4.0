@@ -18,7 +18,7 @@
     <link rel="stylesheet" href="./vendor/katex/katex.min.css?v=0.19.1">
 
     <!-- ★ 语音输入按钮改为右上角锚定防误触，版本参数避免 PWA 沿用旧样式。 -->
-    <link rel="stylesheet" href="./style.css?v=20261227-voice-btn-top">
+    <link rel="stylesheet" href="./style.css?v=20261230-daily-log-1">
 </head>
 <body>
 
@@ -280,6 +280,29 @@
                     </span>
                 </li>
                 <!-- ★★★★★ 角色记忆：探索页入口 END ★★★★★ -->
+
+                <!-- ★★★★★ 每日记录：探索页入口 START ★★★★★ -->
+                <li id="explore-daily-log-btn">
+                    <span class="icon">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="0.95em" height="0.95em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+                            <path d="M16 2v4"></path>
+                            <path d="M8 2v4"></path>
+                            <path d="M3 10h18"></path>
+                            <path d="M8 14h4"></path>
+                            <path d="M8 18h8"></path>
+                        </svg>
+                    </span>
+                    <span class="text">每日记录</span>
+                    <label class="todo-menu-switch daily-log-menu-switch" title="启用/关闭每日记录">
+                        <input type="checkbox" id="daily-log-enable-toggle">
+                        <span class="app-switch-slider todo-switch-slider"></span>
+                    </label>
+                    <span class="arrow">
+                        <svg width="1.5em" height="1.5em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: -0.125em;"><path d="M9 6L16 12L9 18" /></svg>
+                    </span>
+                </li>
+                <!-- ★★★★★ 每日记录：探索页入口 END ★★★★★ -->
 
                 <!-- ★★★★★ 心笺：探索页入口 START ★★★★★ -->
                 <li id="explore-heart-note-btn">
@@ -878,6 +901,73 @@
             </main>
         </div>
         <!-- ★★★★★ 角色记忆页面 END ★★★★★ -->
+
+        <!-- ★★★★★ 每日记录页面 START ★★★★★ -->
+        <div id="view-daily-log" class="page-view" style="display: none;">
+            <header class="app-header">
+                <button id="daily-log-back-btn" class="header-icon-btn left" title="返回探索">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="15 18 9 12 15 6"></polyline>
+                    </svg>
+                </button>
+                <h1>每日记录</h1>
+                <button id="daily-log-settings-btn" class="header-icon-btn right" title="每日记录设置">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                    </svg>
+                </button>
+            </header>
+
+            <main class="daily-log-page">
+                <!-- ★ 上半区：可切换年/月的日历卡片，展示状态戳 Emoji 或历史发言浅色小圆点。 -->
+                <section class="daily-log-calendar-card" aria-label="每日记录日历">
+                    <div class="daily-log-calendar-nav">
+                        <button type="button" id="daily-log-prev-month" class="daily-log-nav-btn" title="上个月" aria-label="上个月">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                        </button>
+                        <div class="daily-log-ym-selectors">
+                            <select id="daily-log-year-select" class="daily-log-ym-select" aria-label="选择年份"></select>
+                            <select id="daily-log-month-select" class="daily-log-ym-select" aria-label="选择月份"></select>
+                            <button type="button" id="daily-log-today-btn" class="daily-log-today-btn hidden" title="回到今天">今</button>
+                        </div>
+                        <button type="button" id="daily-log-next-month" class="daily-log-nav-btn" title="下个月" aria-label="下个月">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                        </button>
+                    </div>
+                    <div class="daily-log-weekdays" aria-hidden="true">
+                        <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+                    </div>
+                    <div id="daily-log-calendar-grid" class="daily-log-calendar-grid"></div>
+                </section>
+
+                <!-- ★ 下半区：选中日期的逐条记录卡片，支持新增、重生成/补生成与星标筛选。 -->
+                <section class="daily-log-records-card" aria-label="当日记录">
+                    <div class="daily-log-records-head">
+                        <div class="daily-log-records-title-wrap">
+                            <div class="daily-log-records-title-row">
+                                <span class="daily-log-records-heading">记录</span>
+                                <span id="daily-log-selected-date-label" class="daily-log-date-pill">--</span>
+                            </div>
+                            <div id="daily-log-mood-badge" class="daily-log-mood-badge hidden"></div>
+                        </div>
+                        <div class="daily-log-records-actions">
+                            <button type="button" id="daily-log-star-filter-btn" class="daily-log-head-btn" title="仅看星标" aria-pressed="false">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>
+                            </button>
+                            <button type="button" id="daily-log-add-item-btn" class="daily-log-head-btn" title="手动添加一条记录" aria-label="手动添加一条记录">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>
+                            </button>
+                            <button type="button" id="daily-log-generate-btn" class="daily-log-generate-btn">记录今天</button>
+                        </div>
+                    </div>
+                    <div id="daily-log-status-line" class="daily-log-status-line hidden" role="status" aria-live="polite"></div>
+                    <div id="daily-log-items-list" class="daily-log-items-list"></div>
+                    <div id="daily-log-empty" class="todo-empty-hint daily-log-empty">这一天还没有记录。</div>
+                </section>
+            </main>
+        </div>
+        <!-- ★★★★★ 每日记录页面 END ★★★★★ -->
 
         <!-- ★★★★★ 夕拾：角色列表 / 收藏快照 START ★★★★★ -->
         <div id="view-xi-shi" class="page-view" style="display: none;">
@@ -2024,6 +2114,35 @@
         </div>
         <!-- ★★★★★ 角色记忆：API 设置弹窗 END ★★★★★ -->
 
+        <!-- ★★★★★ 每日记录：设置弹窗 START ★★★★★ -->
+        <div id="modal-daily-log-settings" class="modal-overlay character-memory-modal-bg hidden">
+            <div class="character-memory-settings-box glass-panel daily-log-settings-box">
+                <h3 class="bianjixiaoxi">每日记录设置</h3>
+                <div class="character-memory-settings-scroll">
+                    <div class="daily-log-setting-switch-row">
+                        <div class="daily-log-setting-switch-text">
+                            <span class="daily-log-setting-switch-title">开启每日记录</span>
+                            <span class="daily-log-setting-switch-desc">跨 0 点自动归纳前一日现实生活动态，与探索页开关同步。</span>
+                        </div>
+                        <label class="character-memory-switch" title="启用/关闭每日记录">
+                            <input type="checkbox" id="daily-log-settings-enable-toggle">
+                            <span class="character-memory-switch-slider"></span>
+                        </label>
+                    </div>
+                    <div class="input-group">
+                        <label for="daily-log-api-preset">每日记录 API 预设:</label>
+                        <select id="daily-log-api-preset" class="character-memory-api-select"></select>
+                        <p class="daily-log-setting-hint">默认“跟随记忆预设”时，单角色聊天可搭记忆顺风车一次生成；记忆关闭、多角色混聊或手点重生成时仅发送用户发言。</p>
+                    </div>
+                </div>
+                <div class="modal-buttons fixed-footer">
+                    <button id="daily-log-settings-cancel-btn" class="cancel-btn">取消</button>
+                    <button id="daily-log-settings-save-btn" class="save-btn">保存</button>
+                </div>
+            </div>
+        </div>
+        <!-- ★★★★★ 每日记录：设置弹窗 END ★★★★★ -->
+
         <!-- ★★★★★ 记忆印象 START：独立毛玻璃底部面板，样式不与其它记忆弹窗共用。 ★★★★★ -->
         <div id="modal-memory-impression" class="memory-impression-overlay hidden">
             <section class="memory-impression-sheet" role="dialog" aria-modal="true" aria-labelledby="memory-impression-title" aria-describedby="memory-impression-meta">
@@ -2112,6 +2231,20 @@
             </div>
         </div>
         <!-- ★★★★★ 角色记忆：编辑单条内容弹窗 END ★★★★★ -->
+
+        <!-- ★★★★★ 每日记录：新增/编辑单条内容弹窗 START ★★★★★ -->
+        <div id="modal-daily-log-item" class="modal-overlay todo-modal-bg hidden">
+            <div class="todo-edit-box glass-panel daily-log-edit-box">
+                <h3 id="daily-log-item-modal-title" class="bianjixiaoxi">添加每日记录</h3>
+                <input id="daily-log-item-tag" class="daily-log-tag-input" type="text" maxlength="18" placeholder="锚点标签（如：螺蛳粉、季度PPT）" autocomplete="off">
+                <textarea id="daily-log-item-detail" class="todo-editor-textarea" placeholder="一句话记录细节（如：中午点外卖加了炸蛋，很满足）..." rows="3"></textarea>
+                <div class="modal-buttons">
+                    <button id="daily-log-item-cancel-btn" class="cancel-btn">取消</button>
+                    <button id="daily-log-item-save-btn" class="primary">保存</button>
+                </div>
+            </div>
+        </div>
+        <!-- ★★★★★ 每日记录：新增/编辑单条内容弹窗 END ★★★★★ -->
 
         <!-- ★★★★★ 心笺：新增/编辑弹窗 START ★★★★★ -->
         <div id="modal-heart-note-item" class="modal-overlay todo-modal-bg hidden">
@@ -3751,6 +3884,8 @@
     <script src="./js/todo-transfer.js?v=20261217-todo-transfer"></script>
     <script src="./js/character-schedule.js"></script>
     <script src="./js/character-memory.js?v=20261127-memory-thought-cleanup-1"></script>
+    <!-- ★ 每日记录工具层：按自然日提炼用户现实生活备忘，支持单角色搭记忆顺风车与独立纯 User 通道。 -->
+    <script src="./js/daily-log.js?v=20261230-daily-log-1"></script>
     <!-- ★ 印象服务先加载定义，运行时复用 App 的角色记忆 API 预设与存储。 -->
     <script src="./js/memory-impression.js?v=20261127-memory-thought-cleanup-1"></script>
     <script src="./js/agent-skill-router.js?v=20260907-agent-panel-2"></script>
@@ -3769,7 +3904,7 @@
     <script src="./js/forum-model.js?v=20261214-forum-actions"></script>
     <script src="./js/forum-context.js?v=20261214-forum-activity"></script>
     <script src="./js/forum.js?v=20261214-forum-activity"></script>
-    <script src="./script.js?v=20261229-storage-sync-fix-1"></script>
+    <script src="./script.js?v=20261230-daily-log-1"></script>
 <script>
     document.getElementById('usage-entry').addEventListener('click', () => UsageStats.open().catch(console.warn));
     document.getElementById('usage-entry').addEventListener('keydown', e => { if(e.key === 'Enter' || e.key === ' ') { e.preventDefault(); UsageStats.open().catch(console.warn); } });

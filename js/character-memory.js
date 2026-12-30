@@ -212,7 +212,7 @@ const CharacterMemory = {
         return String(text || '').replace(/\s+/g, ' ').trim();
     },
 
-    parseAiMemory(rawText) {
+    parseAiMemory(rawText, options = {}) {
         const data = this.extractJson(this.stripLeadingThought(rawText));
         const rawMemories = Array.isArray(data.memories) ? data.memories : [];
         const memories = rawMemories
@@ -234,17 +234,30 @@ const CharacterMemory = {
 
         const comment = this.normalizeMemoryText(data.comment || data.note || data.message || '');
         if (!memories.length && !comment) throw new Error('AI 没有返回有效记忆');
+
+        // ★ 顺风车模式下同步解析同一次 JSON 里附带的用户每日记录字段，未开启时不改变原有返回结构。
+        if (options.includeDailyLog && typeof DailyLog !== 'undefined') {
+            return {
+                memories,
+                comment,
+                dailyLog: DailyLog.extractDailyLogFromObject(data)
+            };
+        }
         return { memories, comment };
     },
 
-    buildGenerationMessages(contact, dateKey) {
+    buildGenerationMessages(contact, dateKey, options = {}) {
         const dayMessages = this.collectMessagesForDate(contact, dateKey);
-        const prompt = [
+        const includeDailyLog = options.includeDailyLog === true && typeof DailyLog !== 'undefined';
+        const jsonTemplate = includeDailyLog
+            ? '{"memories":["30字内记忆1","30字内记忆2"],"comment":"20字内角色寄语","mood":{"emoji":"🍵","label":"充实平静"},"daily_log":[{"tag":"锚点标签","detail":"去主语一句话快照"}]}'
+            : '{"memories":["30字内记忆1","30字内记忆2"],"comment":"20字内角色寄语"}';
+        const promptLines = [
             '你要使用json格式，选出这天，你最希望能记下来的五条内容，并写下一句给用户的寄语。',
             '请只返回 JSON，不要 Markdown，不要解释。',
             '',
             'JSON 格式必须是：',
-            '{"memories":["30字内记忆1","30字内记忆2"],"comment":"20字内角色寄语"}',
+            jsonTemplate,
             '',
             '硬性要求：',
             '- memories 最多 5 条。',
@@ -253,7 +266,15 @@ const CharacterMemory = {
             '- 不要输出 Markdown。',
             '- 不要输出解释。',
             '- 只输出 JSON。',
-            '- 尽量不要在记忆中称用户为“用户”，而是使用用户的名字，或角色对用户的称谓',
+            '- 尽量不要在记忆中称用户为“用户”，而是使用用户的名字，或角色对用户的称谓'
+        ];
+
+        // ★ 单角色同预设顺风车时，把每日记录提取约束追加到同一次请求，节省重复发送聊天记录的 Token。
+        if (includeDailyLog) {
+            promptLines.push(...DailyLog.getPiggybackPromptLines());
+        }
+
+        promptLines.push(
             '',
             `日期：${dateKey}`,
             '',
@@ -263,9 +284,9 @@ const CharacterMemory = {
             '',
             '【当天聊天记录】',
             this.formatMessagesForPrompt(contact, dayMessages)
-        ].join('\n');
+        );
 
-        return [{ role: 'system', content: prompt }];
+        return [{ role: 'system', content: promptLines.join('\n') }];
     },
 
     getInjectRecords(memory, now = new Date()) {

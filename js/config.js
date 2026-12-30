@@ -44,6 +44,8 @@ const CONFIG = {
     COUNTDOWN_DAYS_KEY: 'teleWindy_countdown_days_v1',
     CHARACTER_SCHEDULES_KEY: 'teleWindy_character_schedules_v1',
     CHARACTER_MEMORIES_KEY: 'teleWindy_character_memories_v1',
+    // ★ 探索页每日记录：按自然日索引的全局用户生活备忘，不参与角色上下文注入。
+    DAILY_LOGS_KEY: 'teleWindy_daily_logs_v1',
     CHARACTER_HEART_NOTES_KEY: 'teleWindy_character_heart_notes_v1',
     // ★ 夕拾是独立纪念快照，只参与本地存储和备份，不参与上下文。
     XI_SHI_KEY: 'teleWindy_xi_shi_v1',
@@ -127,6 +129,10 @@ const CONFIG = {
         COUNTDOWN_INJECT_ENABLED: false,
         CHARACTER_SCHEDULE_API_PRESET_INDEX: -1,
         CHARACTER_MEMORY_API_PRESET_INDEX: -1,
+        // ★ 探索页每日记录配置：默认关闭；API 预设 -2 表示跟随记忆预设（单角色时可搭顺风车）。
+        DAILY_LOG_ENABLED: false,
+        DAILY_LOG_API_PRESET_INDEX: -2,
+        DAILY_LOG_ENABLED_SINCE: '',
         AGENT_SKILL_ROUTER_ENABLED: false,
         AGENT_TODO_MANAGER_ENABLED: false,
         AGENT_HEART_NOTE_MANAGER_ENABLED: false,

@@ -723,6 +723,8 @@ const STATE = {
     countdownDays: [],
     characterSchedules: [],
     characterMemories: [],
+    // ★ 探索页每日记录：按自然日索引的全局用户生活备忘字典。
+    dailyLogs: {},
     characterHeartNotes: [],
     // ★ 夕拾与聊天记录分开保存，编辑/删除原消息不改变收藏快照。
     xiShiRecords: [],
@@ -748,6 +750,14 @@ const STATE = {
     memoryQueueRunning: false,
     memoryLastDateKey: '',
     memoryDateTimer: null,
+    // ★ 每日记录运行态：当前日历年月、选中日期、星标筛选、编辑目标与弹出菜单状态。
+    dailyLogSelectedDate: '',
+    dailyLogCalendarYear: 0,
+    dailyLogCalendarMonth: 0,
+    dailyLogStarOnly: false,
+    editingDailyLogItem: null,
+    dailyLogOpenMenuItemId: null,
+    dailyLogQueueRunning: false,
     countdownMode: 'down',
 
     // ★★★★★ 桌面 START：桌面小组件运行态 ★★★★★
@@ -2860,6 +2870,7 @@ const UI = {
         const viewCharacterScheduleDetail = document.getElementById('view-character-schedule-detail');
         const viewCharacterMemory = document.getElementById('view-character-memory');
         const viewCharacterMemoryDetail = document.getElementById('view-character-memory-detail');
+        const viewDailyLog = document.getElementById('view-daily-log');
         const viewHeartNote = document.getElementById('view-heart-note');
         const viewHeartNoteDetail = document.getElementById('view-heart-note-detail');
         const viewProactiveMessages = document.getElementById('view-proactive-messages');
@@ -2884,6 +2895,8 @@ const UI = {
         // ★ 角色记忆也是探索子页，先统一隐藏，再在对应分支打开。
         if (viewCharacterMemory && viewName !== 'character-memory') viewCharacterMemory.style.display = 'none';
         if (viewCharacterMemoryDetail && viewName !== 'character-memory-detail') viewCharacterMemoryDetail.style.display = 'none';
+        // ★ 每日记录也是探索子页，先统一隐藏，切入 daily-log 时再打开。
+        if (viewDailyLog && viewName !== 'daily-log') viewDailyLog.style.display = 'none';
         // ★ 通话历史三个页面统一收起，避免返回探索或聊天时叠在下面。
         ['phone-history', 'phone-history-calls', 'phone-history-detail'].forEach(page => {
             if (viewName !== page) document.getElementById(`view-${page}`).style.display = 'none';
@@ -3302,6 +3315,32 @@ const UI = {
             if (bottomTabBar) bottomTabBar.style.display = 'none';
             if (typeof App !== 'undefined' && typeof App.renderCharacterMemoryDetail === 'function') {
                 App.renderCharacterMemoryDetail();
+            }
+
+        } else if (viewName === 'daily-log') {
+            if (typeof App !== 'undefined' && typeof App.rememberReturnView === 'function') {
+                App.rememberReturnView('daily-log', STATE.currentMainView || 'explore');
+            }
+            appContainer.classList.remove('in-chat-mode');
+
+            if (viewDesktop) viewDesktop.style.display = 'none';
+            if (viewContact) viewContact.style.display = 'none';
+            if (viewExplore) viewExplore.style.display = 'none';
+            if (viewTodoPlan) viewTodoPlan.style.display = 'none';
+            if (viewCountdown) viewCountdown.style.display = 'none';
+            if (viewCharacterSchedule) viewCharacterSchedule.style.display = 'none';
+            if (viewCharacterScheduleDetail) viewCharacterScheduleDetail.style.display = 'none';
+            if (viewCharacterMemory) viewCharacterMemory.style.display = 'none';
+            if (viewCharacterMemoryDetail) viewCharacterMemoryDetail.style.display = 'none';
+            if (viewDailyLog) viewDailyLog.style.display = 'flex';
+            if (viewAsyncBackend) viewAsyncBackend.style.display = 'none';
+            if (viewWorldbook) viewWorldbook.style.display = 'none';
+            if (viewWorldSense) viewWorldSense.style.display = 'none';
+            if (viewMoments) viewMoments.style.display = 'none';
+
+            if (bottomTabBar) bottomTabBar.style.display = 'none';
+            if (typeof App !== 'undefined' && typeof App.openDailyLogPage === 'function') {
+                App.openDailyLogPage();
             }
 
         } else if (viewName === 'heart-note') {
@@ -5162,6 +5201,7 @@ const App = {
         this.syncWorldSenseToggle();
         this.syncTodoContextToggles();
         this.syncAgentHeartNoteToggles();
+        this.syncDailyLogToggles();
         this.updateCharacterMomentUnreadDot();
         await this.renderDesktop();
         // ★ 角色日程按“当天一次”补生成：打开页面后排队处理，当前聊天角色会在发送前优先补。
@@ -6324,6 +6364,7 @@ const App = {
             ['character-schedule-detail', 'view-character-schedule-detail'],
             ['character-memory', 'view-character-memory'],
             ['character-memory-detail', 'view-character-memory-detail'],
+            ['daily-log', 'view-daily-log'],
             ['forum', 'view-forum'],
             ['xi-shi', 'view-xi-shi'],
             ['xi-shi-detail', 'view-xi-shi-detail'],
@@ -6385,6 +6426,7 @@ const App = {
             'character-schedule-detail': 'character-schedule-detail-back-btn',
             'character-memory': 'character-memory-back-btn',
             'character-memory-detail': 'character-memory-detail-back-btn',
+            'daily-log': 'daily-log-back-btn',
             forum: 'forum-back',
             'xi-shi': 'xi-shi-back-btn',
             'xi-shi-detail': 'xi-shi-detail-back-btn',
@@ -10399,11 +10441,23 @@ const App = {
         this.renderCharacterMemoryList();
         this.renderCharacterMemoryDetail();
 
+        // ★ 顺风车判定：仅在自动结算（非手动 reroll 记忆）且单角色同预设时，随本次记忆请求一起返回每日记录。
+        const dailyLogChannel = (!options.force && typeof DailyLog !== 'undefined' && DailyLog.shouldAutoSettleDate(dateKey))
+            ? DailyLog.evaluateGenerationChannel(STATE.contacts, STATE.characterMemories, dateKey)
+            : null;
+        const shouldPiggybackDailyLog = Boolean(
+            dailyLogChannel && dailyLogChannel.mode === 'piggyback' && dailyLogChannel.contactId === contactId
+        );
+
         for (let attempt = 0; attempt <= CharacterMemory.maxRetry; attempt++) {
             try {
-                const messages = CharacterMemory.buildGenerationMessages(contact, dateKey);
+                const messages = CharacterMemory.buildGenerationMessages(contact, dateKey, {
+                    includeDailyLog: shouldPiggybackDailyLog
+                });
                 const rawText = await API.chat(messages, settings);
-                const parsed = CharacterMemory.parseAiMemory(rawText);
+                const parsed = CharacterMemory.parseAiMemory(rawText, {
+                    includeDailyLog: shouldPiggybackDailyLog
+                });
 
                 // ★ 重总结保留手动和已取消的记忆；同文新条目不能绕过用户的取消状态。
                 const retainedMemories = (record.memories || []).filter(item => item?.createdManually === true || item?.cancelled === true);
@@ -10420,6 +10474,16 @@ const App = {
                 memory.updatedAt = Date.now();
                 memory.isGenerating = false;
                 await Storage.saveCharacterMemories();
+
+                // ★ 顺风车带回每日记录时直接落库并刷新页面；若模型漏吐该字段，后续会由独立纯 User 通道兜底。
+                if (shouldPiggybackDailyLog && parsed.dailyLog) {
+                    DailyLog.mergeAiResultIntoDay(dateKey, parsed.dailyLog);
+                    await Storage.saveDailyLogs();
+                    if (document.getElementById('view-daily-log')?.style?.display === 'flex') {
+                        this.renderDailyLogPage();
+                    }
+                }
+
                 this.renderCharacterMemoryList();
                 this.renderCharacterMemoryDetail();
                 // ★ 每日记忆成功后检查增量，长期归纳另走后台队列，不阻塞本轮聊天。
@@ -10481,6 +10545,8 @@ const App = {
         }
 
         STATE.memoryQueueRunning = false;
+        // ★ 记忆队列完成后统一检查昨日每日记录：若未搭上顺风车（如记忆全关、多角色混聊、独立预设等），自动走独立纯 User 通道兜底。
+        await this.ensureDailyLogReady({ silent: options.silent !== false });
     },
 
     startCharacterMemoryDateWatcher() {
@@ -10628,6 +10694,564 @@ const App = {
         this.renderCharacterMemoryList();
     },
     // ★★★★★ 角色记忆 END：页面逻辑层 ★★★★★
+
+    // ★★★★★ 每日记录 START：页面与业务层 ★★★★★
+    // 每日记录面向用户本人：探索页列表开关与页面内设置开关双向同步，支持日历按年月浏览、单角色搭记忆顺风车与独立纯 User 生成。
+    syncDailyLogToggles() {
+        const enabled = typeof DailyLog !== 'undefined' && DailyLog.isEnabled();
+        const exploreToggle = document.getElementById('daily-log-enable-toggle');
+        const settingsToggle = document.getElementById('daily-log-settings-enable-toggle');
+        if (exploreToggle) exploreToggle.checked = enabled;
+        if (settingsToggle) settingsToggle.checked = enabled;
+    },
+
+    async toggleDailyLogEnabled(enabled) {
+        const nextEnabled = enabled === true;
+        const wasEnabled = STATE.settings.DAILY_LOG_ENABLED === true;
+        STATE.settings.DAILY_LOG_ENABLED = nextEnabled;
+        // ★ 水位线防刷爆 Token：从关闭切到开启时将水位线置为今天，不自动回溯过去的历史旧账。
+        if (nextEnabled && !wasEnabled && typeof DailyLog !== 'undefined') {
+            STATE.settings.DAILY_LOG_ENABLED_SINCE = DailyLog.getTodayKey();
+        }
+        this.syncDailyLogToggles();
+        await Storage.saveSettings();
+    },
+
+    openDailyLogSettings() {
+        const modal = document.getElementById('modal-daily-log-settings');
+        const apiSelect = document.getElementById('daily-log-api-preset');
+        if (!modal || !apiSelect || typeof DailyLog === 'undefined') return;
+
+        this.syncDailyLogToggles();
+        const currentIndex = DailyLog.getApiPresetIndex();
+        apiSelect.innerHTML = [
+            `<option value="${DailyLog.PRESET_FOLLOW_MEMORY}">-- 跟随记忆预设（单角色省Token合并） --</option>`,
+            `<option value="${DailyLog.PRESET_GLOBAL_DEFAULT}">-- 跟随全局默认 --</option>`
+        ].join('');
+
+        (STATE.settings.API_PRESETS || []).forEach((preset, index) => {
+            const opt = document.createElement('option');
+            opt.value = index;
+            const modelName = preset.model || '未知模型';
+            opt.textContent = `${preset.name} (${modelName})`;
+            apiSelect.appendChild(opt);
+        });
+        apiSelect.value = String(currentIndex);
+        modal.classList.remove('hidden');
+    },
+
+    async saveDailyLogSettings() {
+        const modal = document.getElementById('modal-daily-log-settings');
+        const apiSelect = document.getElementById('daily-log-api-preset');
+        const settingsToggle = document.getElementById('daily-log-settings-enable-toggle');
+        if (typeof DailyLog === 'undefined') return;
+
+        const nextEnabled = settingsToggle ? settingsToggle.checked === true : DailyLog.isEnabled();
+        const wasEnabled = STATE.settings.DAILY_LOG_ENABLED === true;
+        STATE.settings.DAILY_LOG_ENABLED = nextEnabled;
+        if (nextEnabled && !wasEnabled) {
+            STATE.settings.DAILY_LOG_ENABLED_SINCE = DailyLog.getTodayKey();
+        }
+
+        const presetIndex = Number.parseInt(apiSelect?.value ?? String(DailyLog.PRESET_FOLLOW_MEMORY), 10);
+        STATE.settings.DAILY_LOG_API_PRESET_INDEX = Number.isFinite(presetIndex) ? presetIndex : DailyLog.PRESET_FOLLOW_MEMORY;
+
+        this.syncDailyLogToggles();
+        await Storage.saveSettings();
+        modal?.classList.add('hidden');
+        this.renderDailyLogPage();
+    },
+
+    buildDailyLogRequestSettings() {
+        const presetIndex = DailyLog.getApiPresetIndex();
+        // ★ 跟随记忆预设时直接复用记忆的预设解析；否则按独立预设或全局默认组装。
+        if (presetIndex === DailyLog.PRESET_FOLLOW_MEMORY) {
+            return this.buildMemoryRequestSettings(null);
+        }
+        const settings = {
+            API_URL: STATE.settings.API_URL,
+            API_TYPE: STATE.settings.API_TYPE || 'auto',
+            API_KEY: STATE.settings.API_KEY,
+            MODEL: STATE.settings.MODEL,
+            ASYNC_BACKEND_ENABLED: false,
+            MAX_TOKENS: 1200,
+            TEMPERATURE: 0.3,
+            CONTEXT_LIMIT: 10,
+            COUNT_AS_INTERACTION: false,
+            CUSTOM_REQUEST_BODY_JSON: STATE.settings.CUSTOM_REQUEST_BODY_JSON || ''
+        };
+        if (presetIndex >= 0) {
+            const preset = (STATE.settings.API_PRESETS || [])[presetIndex];
+            if (preset) {
+                console.log(`[每日记录] 使用独立预设: ${preset.name}`);
+                settings.API_URL = preset.url;
+                settings.API_TYPE = preset.apiType || 'auto';
+                settings.API_KEY = preset.key;
+                settings.MODEL = preset.model;
+                settings.CUSTOM_REQUEST_BODY_JSON = preset.extra_body_json || '';
+                if (preset.max_tokens !== undefined && preset.max_tokens !== '') settings.MAX_TOKENS = Number(preset.max_tokens);
+                if (preset.temperature !== undefined && preset.temperature !== '') settings.TEMPERATURE = Number(preset.temperature);
+            }
+        }
+        return settings;
+    },
+
+    async generateDailyLogStandalone(dateKey, options = {}) {
+        if (typeof DailyLog === 'undefined' || !DailyLog.isValidDateKey(dateKey)) return false;
+        const record = DailyLog.ensureDayRecord(dateKey);
+        if (record.isGenerating) return false;
+
+        const { messages } = DailyLog.collectUserMessagesForDate(STATE.contacts, dateKey);
+        if (!messages.length) {
+            if (!options.silent) {
+                if (typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                    Toast.show('这一天还没有你的聊天发言记录');
+                } else {
+                    alert('这一天还没有你的聊天发言记录');
+                }
+            } else {
+                // ★ 自动结算遇到无发言日，直接标记 settled 避免跨天重复空跑。
+                record.settled = true;
+                record.error = '';
+                record.updatedAt = Date.now();
+                await Storage.saveDailyLogs();
+            }
+            return false;
+        }
+
+        const settings = this.buildDailyLogRequestSettings();
+        if (!settings.API_URL || !settings.API_KEY || !settings.MODEL) {
+            record.error = 'API 配置缺失';
+            await Storage.saveDailyLogs();
+            this.renderDailyLogPage();
+            if (!options.silent) alert('API配置缺失！请检查设置。');
+            return false;
+        }
+
+        record.isGenerating = true;
+        record.error = '';
+        this.renderDailyLogPage();
+
+        for (let attempt = 0; attempt <= DailyLog.maxRetry; attempt++) {
+            try {
+                const promptMessages = DailyLog.buildStandaloneMessages(STATE.contacts, dateKey);
+                const rawText = await API.chat(promptMessages, settings);
+                const parsed = DailyLog.parseAiDailyLog(rawText);
+                DailyLog.mergeAiResultIntoDay(dateKey, parsed);
+                await Storage.saveDailyLogs();
+                this.renderDailyLogPage();
+                return true;
+            } catch (error) {
+                console.warn('[DailyLog] generate standalone failed:', error);
+                record.error = error.message || String(error);
+            }
+        }
+
+        record.isGenerating = false;
+        record.updatedAt = Date.now();
+        await Storage.saveDailyLogs();
+        this.renderDailyLogPage();
+        return false;
+    },
+
+    async ensureDailyLogReady(options = {}) {
+        if (typeof DailyLog === 'undefined' || STATE.dailyLogQueueRunning) return false;
+        const targetDateKey = DailyLog.getYesterdayKey();
+        if (!DailyLog.shouldAutoSettleDate(targetDateKey)) return false;
+
+        STATE.dailyLogQueueRunning = true;
+        try {
+            const channel = DailyLog.evaluateGenerationChannel(STATE.contacts, STATE.characterMemories, targetDateKey);
+            if (channel.mode === 'skip') {
+                const record = DailyLog.ensureDayRecord(targetDateKey);
+                record.settled = true;
+                record.updatedAt = Date.now();
+                await Storage.saveDailyLogs();
+                return true;
+            }
+            // ★ 若走到这里仍未 settled（记忆全关、多角色混聊、独立预设或顺风车未返回 daily_log），统一走独立纯 User 通道。
+            return await this.generateDailyLogStandalone(targetDateKey, { silent: options.silent !== false });
+        } finally {
+            STATE.dailyLogQueueRunning = false;
+        }
+    },
+
+    openDailyLogPage() {
+        if (typeof DailyLog === 'undefined') return;
+        const todayKey = DailyLog.getTodayKey();
+        const today = DailyLog.fromDateKey(todayKey);
+        if (!DailyLog.isValidDateKey(STATE.dailyLogSelectedDate)) {
+            STATE.dailyLogSelectedDate = todayKey;
+        }
+        if (!STATE.dailyLogCalendarYear || !STATE.dailyLogCalendarMonth) {
+            STATE.dailyLogCalendarYear = today.getFullYear();
+            STATE.dailyLogCalendarMonth = today.getMonth() + 1;
+        }
+        STATE.dailyLogOpenMenuItemId = null;
+        this.syncDailyLogToggles();
+        this.renderDailyLogPage();
+    },
+
+    renderDailyLogYearMonthControls() {
+        const yearSelect = document.getElementById('daily-log-year-select');
+        const monthSelect = document.getElementById('daily-log-month-select');
+        const todayBtn = document.getElementById('daily-log-today-btn');
+        if (!yearSelect || !monthSelect || typeof DailyLog === 'undefined') return;
+
+        const today = DailyLog.fromDateKey(DailyLog.getTodayKey());
+        const currentYear = today.getFullYear();
+        const currentMonth = today.getMonth() + 1;
+
+        // ★ 自动覆盖最早记录年份与当前年份前后范围，方便切年翻看旧日记。
+        let minYear = currentYear - 3;
+        Object.keys(STATE.dailyLogs || {}).forEach(dateKey => {
+            const y = Number.parseInt(String(dateKey).slice(0, 4), 10);
+            if (Number.isFinite(y) && y < minYear) minYear = y;
+        });
+        const maxYear = Math.max(currentYear + 1, STATE.dailyLogCalendarYear || currentYear);
+
+        yearSelect.innerHTML = '';
+        for (let y = maxYear; y >= minYear; y--) {
+            const opt = document.createElement('option');
+            opt.value = String(y);
+            opt.textContent = `${y}年`;
+            if (y === STATE.dailyLogCalendarYear) opt.selected = true;
+            yearSelect.appendChild(opt);
+        }
+
+        monthSelect.innerHTML = '';
+        for (let m = 1; m <= 12; m++) {
+            const opt = document.createElement('option');
+            opt.value = String(m);
+            opt.textContent = `${m}月`;
+            if (m === STATE.dailyLogCalendarMonth) opt.selected = true;
+            monthSelect.appendChild(opt);
+        }
+
+        if (todayBtn) {
+            const isCurrentMonthAndToday = STATE.dailyLogCalendarYear === currentYear
+                && STATE.dailyLogCalendarMonth === currentMonth
+                && STATE.dailyLogSelectedDate === DailyLog.getTodayKey();
+            todayBtn.classList.toggle('hidden', isCurrentMonthAndToday);
+        }
+    },
+
+    shiftDailyLogMonth(delta) {
+        const next = new Date(STATE.dailyLogCalendarYear, STATE.dailyLogCalendarMonth - 1 + delta, 1);
+        STATE.dailyLogCalendarYear = next.getFullYear();
+        STATE.dailyLogCalendarMonth = next.getMonth() + 1;
+        STATE.dailyLogOpenMenuItemId = null;
+        this.renderDailyLogPage();
+    },
+
+    jumpDailyLogToToday() {
+        const todayKey = DailyLog.getTodayKey();
+        const today = DailyLog.fromDateKey(todayKey);
+        STATE.dailyLogCalendarYear = today.getFullYear();
+        STATE.dailyLogCalendarMonth = today.getMonth() + 1;
+        STATE.dailyLogSelectedDate = todayKey;
+        STATE.dailyLogOpenMenuItemId = null;
+        this.renderDailyLogPage();
+    },
+
+    renderDailyLogCalendar() {
+        const grid = document.getElementById('daily-log-calendar-grid');
+        if (!grid || typeof DailyLog === 'undefined') return;
+
+        this.renderDailyLogYearMonthControls();
+        const year = STATE.dailyLogCalendarYear;
+        const month = STATE.dailyLogCalendarMonth;
+        const todayKey = DailyLog.getTodayKey();
+        const firstDayOfWeek = new Date(year, month - 1, 1).getDay();
+        const daysInMonth = new Date(year, month, 0).getDate();
+        // ★ 按当前展示月份扫描一次该月有 User 发言的日期，用于未生成日期的浅色小圆点提示。
+        const chatDateSet = DailyLog.getUserChatDateSetForMonth(STATE.contacts, year, month);
+
+        const cells = [];
+        for (let i = 0; i < firstDayOfWeek; i++) {
+            cells.push('<div class="daily-log-day-cell is-empty" aria-hidden="true"></div>');
+        }
+
+        for (let day = 1; day <= daysInMonth; day++) {
+            const dateKey = `${year}-${DailyLog.pad(month)}-${DailyLog.pad(day)}`;
+            const record = DailyLog.getDayRecord(dateKey);
+            const hasItems = DailyLog.hasVisibleContent(record);
+            const hasStarred = hasItems && record.items.some(item => item?.isStarred === true);
+            const hasChat = chatDateSet.has(dateKey);
+            const isToday = dateKey === todayKey;
+            const isSelected = dateKey === STATE.dailyLogSelectedDate;
+            const isFuture = dateKey > todayKey;
+
+            let markerHtml = '';
+            if (hasItems && record.mood?.emoji) {
+                markerHtml = `<span class="daily-log-day-marker" title="${this.escapeHtml(record.mood.label || '')}">${this.escapeHtml(record.mood.emoji)}</span>`;
+            } else if (hasItems) {
+                markerHtml = '<span class="daily-log-day-marker"><span class="daily-log-dot-recorded"></span></span>';
+            } else if (hasChat) {
+                markerHtml = '<span class="daily-log-day-marker" title="当日有对话记录，可点进补生成"><span class="daily-log-dot-chat"></span></span>';
+            } else {
+                markerHtml = '<span class="daily-log-day-marker"></span>';
+            }
+
+            const cls = [
+                'daily-log-day-cell',
+                isToday ? 'is-today' : '',
+                isSelected ? 'is-selected' : '',
+                isFuture ? 'is-future' : ''
+            ].filter(Boolean).join(' ');
+
+            cells.push(`
+                <button type="button" class="${cls}" data-date-key="${dateKey}" aria-pressed="${isSelected ? 'true' : 'false'}">
+                    ${hasStarred ? '<span class="daily-log-day-star-dot" aria-hidden="true"></span>' : ''}
+                    <span class="daily-log-day-num">${day}</span>
+                    ${markerHtml}
+                </button>
+            `);
+        }
+
+        grid.innerHTML = cells.join('');
+    },
+
+    renderDailyLogRecords() {
+        const dateLabel = document.getElementById('daily-log-selected-date-label');
+        const moodBadge = document.getElementById('daily-log-mood-badge');
+        const statusLine = document.getElementById('daily-log-status-line');
+        const list = document.getElementById('daily-log-items-list');
+        const empty = document.getElementById('daily-log-empty');
+        const generateBtn = document.getElementById('daily-log-generate-btn');
+        const starFilterBtn = document.getElementById('daily-log-star-filter-btn');
+        if (!list || typeof DailyLog === 'undefined') return;
+
+        const dateKey = STATE.dailyLogSelectedDate || DailyLog.getTodayKey();
+        const todayKey = DailyLog.getTodayKey();
+        const isToday = dateKey === todayKey;
+        const isFuture = dateKey > todayKey;
+        const record = DailyLog.getDayRecord(dateKey);
+        const allItems = record?.items || [];
+        const visibleItems = STATE.dailyLogStarOnly
+            ? allItems.filter(item => item?.isStarred === true)
+            : allItems;
+        const hasChat = !isFuture && DailyLog.collectUserMessagesForDate(STATE.contacts, dateKey).messages.length > 0;
+
+        if (dateLabel) dateLabel.textContent = isToday ? `${dateKey} · 今天` : dateKey;
+        if (moodBadge) {
+            if (record?.mood?.emoji || record?.mood?.label) {
+                moodBadge.textContent = `${record.mood.emoji || '📝'} ${record.mood.label || ''}`.trim();
+                moodBadge.classList.remove('hidden');
+            } else {
+                moodBadge.classList.add('hidden');
+            }
+        }
+
+        if (starFilterBtn) {
+            starFilterBtn.classList.toggle('active', STATE.dailyLogStarOnly === true);
+            starFilterBtn.setAttribute('aria-pressed', STATE.dailyLogStarOnly ? 'true' : 'false');
+            starFilterBtn.title = STATE.dailyLogStarOnly ? '显示当日全部记录' : '仅看当日星标';
+        }
+
+        if (generateBtn) {
+            if (isFuture) {
+                generateBtn.classList.add('hidden');
+            } else {
+                generateBtn.classList.remove('hidden');
+                generateBtn.disabled = record?.isGenerating === true;
+                if (record?.isGenerating) {
+                    generateBtn.textContent = '生成中...';
+                } else if (record?.settled || allItems.length) {
+                    generateBtn.textContent = '重新生成';
+                } else {
+                    generateBtn.textContent = isToday ? '记录今天' : '生成当日记录';
+                }
+            }
+        }
+
+        if (statusLine) {
+            if (record?.isGenerating) {
+                statusLine.textContent = '正在提取你当天的现实生活动态...';
+                statusLine.className = 'daily-log-status-line';
+            } else if (record?.error) {
+                statusLine.textContent = `生成失败：${record.error}`;
+                statusLine.className = 'daily-log-status-line is-error';
+            } else {
+                statusLine.className = 'daily-log-status-line hidden';
+            }
+        }
+
+        list.innerHTML = visibleItems.map(item => {
+            const isStarred = item.isStarred === true;
+            const isMenuOpen = STATE.dailyLogOpenMenuItemId === item.id;
+            return `
+                <div class="daily-log-item-row${isStarred ? ' is-starred' : ''}" data-id="${this.escapeHtml(item.id)}">
+                    <div class="daily-log-item-main">
+                        <div class="daily-log-item-tag-row">
+                            <span class="daily-log-item-tag">${this.escapeHtml(item.tag || '日常')}</span>
+                            ${isStarred ? `<span class="daily-log-item-star-badge" title="已星标" aria-label="已星标"><svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg></span>` : ''}
+                        </div>
+                        <div class="daily-log-item-detail">${this.escapeHtml(item.detail || '')}</div>
+                    </div>
+                    <button type="button" class="daily-log-more-btn" data-action="toggle-daily-log-menu" title="更多操作" aria-label="更多操作" aria-expanded="${isMenuOpen ? 'true' : 'false'}">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+                    </button>
+                    <div class="daily-log-item-menu${isMenuOpen ? '' : ' hidden'}" role="menu">
+                        <button type="button" class="${isStarred ? 'is-active' : ''}" data-action="star-daily-log-item" role="menuitem">
+                            <svg viewBox="0 0 24 24" fill="${isStarred ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>
+                            <span>${isStarred ? '取消星标' : '星标'}</span>
+                        </button>
+                        <button type="button" data-action="edit-daily-log-item" role="menuitem">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                            <span>修改</span>
+                        </button>
+                        <button type="button" data-action="copy-daily-log-item" role="menuitem">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>
+                            <span>复制</span>
+                        </button>
+                        <button type="button" class="danger" data-action="delete-daily-log-item" role="menuitem">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                            <span>删除</span>
+                        </button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        if (empty) {
+            if (visibleItems.length) {
+                empty.style.display = 'none';
+            } else {
+                empty.style.display = 'block';
+                if (STATE.dailyLogStarOnly && allItems.length) {
+                    empty.textContent = '这一天没有星标记录。';
+                } else if (isFuture) {
+                    empty.textContent = '未来的日子还没到来，也可以点右上角“+”先记一条备忘。';
+                } else if (record?.settled) {
+                    empty.textContent = '这一天没有聊及现实日常，可以点“+”手动记一条或重新生成。';
+                } else if (hasChat) {
+                    empty.textContent = isToday
+                        ? '今天已有对话，点右上角“记录今天”即可立即提炼。'
+                        : '当日有对话记录，点右上角“生成当日记录”可按需补记。';
+                } else {
+                    empty.textContent = '这一天还没有记录，点右上角“+”可手动写一条备忘。';
+                }
+            }
+        }
+    },
+
+    renderDailyLogPage() {
+        if (typeof DailyLog === 'undefined') return;
+        this.renderDailyLogCalendar();
+        this.renderDailyLogRecords();
+    },
+
+    async handleDailyLogGenerateClick() {
+        const dateKey = STATE.dailyLogSelectedDate || DailyLog.getTodayKey();
+        const record = DailyLog.getDayRecord(dateKey);
+        if (record?.isGenerating) return;
+        if (record && (record.settled || record.items?.length)) {
+            if (!confirm('要重新生成这一天的每日记录吗？（你手动新增/修改的条目会保留）')) return;
+        }
+        STATE.dailyLogOpenMenuItemId = null;
+        await this.generateDailyLogStandalone(dateKey, { silent: false });
+    },
+
+    openDailyLogItemModal(itemId = null) {
+        const dateKey = STATE.dailyLogSelectedDate || DailyLog.getTodayKey();
+        const record = DailyLog.getDayRecord(dateKey);
+        const item = itemId ? record?.items?.find(entry => entry.id === itemId) : null;
+        const modal = document.getElementById('modal-daily-log-item');
+        const title = document.getElementById('daily-log-item-modal-title');
+        const tagInput = document.getElementById('daily-log-item-tag');
+        const detailInput = document.getElementById('daily-log-item-detail');
+        if (!modal || !tagInput || !detailInput) return;
+
+        STATE.dailyLogOpenMenuItemId = null;
+        STATE.editingDailyLogItem = { dateKey, itemId: item ? item.id : null, isNew: !item };
+        if (title) title.textContent = item ? '修改每日记录' : '添加每日记录';
+        tagInput.value = item?.tag || '';
+        detailInput.value = item?.detail || '';
+        modal.classList.remove('hidden');
+        tagInput.focus();
+    },
+
+    closeDailyLogItemModal() {
+        document.getElementById('modal-daily-log-item')?.classList.add('hidden');
+        STATE.editingDailyLogItem = null;
+    },
+
+    async saveDailyLogItemFromModal() {
+        const editing = STATE.editingDailyLogItem;
+        const tagInput = document.getElementById('daily-log-item-tag');
+        const detailInput = document.getElementById('daily-log-item-detail');
+        if (!editing || !tagInput || !detailInput) return;
+
+        const tag = tagInput.value.trim();
+        const detail = detailInput.value.trim();
+        if (!tag && !detail) {
+            alert('至少填一下标签或内容吧');
+            return;
+        }
+
+        if (editing.isNew) {
+            DailyLog.addManualItem(editing.dateKey, tag, detail);
+        } else {
+            DailyLog.updateItem(editing.dateKey, editing.itemId, tag, detail);
+        }
+        await Storage.saveDailyLogs();
+        this.closeDailyLogItemModal();
+        this.renderDailyLogPage();
+    },
+
+    async toggleDailyLogItemStar(itemId) {
+        const dateKey = STATE.dailyLogSelectedDate || DailyLog.getTodayKey();
+        if (!DailyLog.toggleItemStar(dateKey, itemId)) return;
+        STATE.dailyLogOpenMenuItemId = null;
+        await Storage.saveDailyLogs();
+        this.renderDailyLogPage();
+    },
+
+    async copyDailyLogItem(itemId) {
+        const dateKey = STATE.dailyLogSelectedDate || DailyLog.getTodayKey();
+        const record = DailyLog.getDayRecord(dateKey);
+        const item = record?.items?.find(entry => entry.id === itemId);
+        const text = DailyLog.formatItemCopyText(item);
+        STATE.dailyLogOpenMenuItemId = null;
+        this.renderDailyLogRecords();
+        if (!text) return;
+
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(text);
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+            }
+            if (typeof Toast !== 'undefined' && typeof Toast.show === 'function') {
+                Toast.show('已复制到剪贴板');
+            }
+        } catch (error) {
+            console.warn('[DailyLog] copy failed:', error);
+            alert('复制失败，请手动复制');
+        }
+    },
+
+    async deleteDailyLogItem(itemId) {
+        const dateKey = STATE.dailyLogSelectedDate || DailyLog.getTodayKey();
+        STATE.dailyLogOpenMenuItemId = null;
+        if (!confirm('确定要删除这条每日记录吗？')) {
+            this.renderDailyLogRecords();
+            return;
+        }
+        if (DailyLog.deleteItem(dateKey, itemId)) {
+            await Storage.saveDailyLogs();
+            this.renderDailyLogPage();
+        }
+    },
+    // ★★★★★ 每日记录 END：页面与业务层 ★★★★★
 
     // ★★★★★ 角色日程 START：页面逻辑层 ★★★★★
     // 角色日程是“探索页玩法”，但生成结果会作为角色自己的动态状态注入聊天。
@@ -16882,17 +17506,23 @@ const App = {
                 this.updateCharacterScheduleHighlight();
                 this.scheduleAsyncBackendResumeCheck(300);
                 this.syncDesktopActivityOnForeground().catch(error => console.warn('[Desktop] foreground activity sync failed:', error));
-                Storage.syncStaleKeysFromDB?.([CONFIG.SETTINGS_KEY, CONFIG.MOMENTS_SETTINGS_KEY])
+                // ★ 切回前台时一并核对设置与朋友圈（含动态列表）版本号，防止后台冻结错过广播导致页面停留在旧画面。
+                Storage.syncStaleKeysFromDB?.([CONFIG.SETTINGS_KEY, CONFIG.MOMENTS_KEY, CONFIG.MOMENTS_SETTINGS_KEY])
                     .catch(error => console.warn('[Storage] foreground rev sync failed:', error));
             }
         });
         window.addEventListener('pageshow', () => {
             this.updateCharacterScheduleHighlight();
             this.scheduleAsyncBackendResumeCheck(300);
-            this.maybeGenerateCharacterMoment('pageshow');
             this.syncDesktopActivityOnForeground().catch(error => console.warn('[Desktop] pageshow activity sync failed:', error));
-            Storage.syncStaleKeysFromDB?.([CONFIG.SETTINGS_KEY, CONFIG.MOMENTS_SETTINGS_KEY])
-                .catch(error => console.warn('[Storage] pageshow rev sync failed:', error));
+            // ★ 先完成过期键核对再检查角色自动发朋友圈，避免基于旧的 momentsSettings / moments 状态做判断。
+            Promise.resolve(
+                Storage.syncStaleKeysFromDB?.([CONFIG.SETTINGS_KEY, CONFIG.MOMENTS_KEY, CONFIG.MOMENTS_SETTINGS_KEY])
+            )
+                .catch(error => console.warn('[Storage] pageshow rev sync failed:', error))
+                .finally(() => {
+                    this.maybeGenerateCharacterMoment('pageshow');
+                });
         });
         // ★★★★★ 后台回复接收：切回前台自动补查 END ★★★★★
 
@@ -18082,6 +18712,121 @@ const App = {
 
         document.getElementById('explore-character-memory-btn')?.addEventListener('click', () => {
             safeSwitchView('character-memory');
+        });
+
+        document.getElementById('explore-daily-log-btn')?.addEventListener('click', (event) => {
+            if (event.target.closest('.daily-log-menu-switch')) return;
+            safeSwitchView('daily-log');
+        });
+
+        document.getElementById('daily-log-enable-toggle')?.addEventListener('change', (event) => {
+            this.toggleDailyLogEnabled(event.target.checked === true);
+        });
+
+        document.getElementById('daily-log-back-btn')?.addEventListener('click', () => {
+            STATE.dailyLogOpenMenuItemId = null;
+            safeSwitchView(this.getReturnView('daily-log', 'explore'));
+        });
+
+        document.getElementById('daily-log-settings-btn')?.addEventListener('click', () => {
+            this.openDailyLogSettings();
+        });
+
+        document.getElementById('daily-log-settings-cancel-btn')?.addEventListener('click', () => {
+            document.getElementById('modal-daily-log-settings')?.classList.add('hidden');
+            this.syncDailyLogToggles();
+        });
+
+        document.getElementById('daily-log-settings-save-btn')?.addEventListener('click', () => {
+            this.saveDailyLogSettings();
+        });
+
+        document.getElementById('modal-daily-log-settings')?.addEventListener('click', (event) => {
+            if (event.target === document.getElementById('modal-daily-log-settings')) {
+                document.getElementById('modal-daily-log-settings')?.classList.add('hidden');
+                this.syncDailyLogToggles();
+            }
+        });
+
+        document.getElementById('daily-log-prev-month')?.addEventListener('click', () => this.shiftDailyLogMonth(-1));
+        document.getElementById('daily-log-next-month')?.addEventListener('click', () => this.shiftDailyLogMonth(1));
+        document.getElementById('daily-log-today-btn')?.addEventListener('click', () => this.jumpDailyLogToToday());
+
+        document.getElementById('daily-log-year-select')?.addEventListener('change', (event) => {
+            const year = Number.parseInt(event.target.value, 10);
+            if (Number.isFinite(year)) {
+                STATE.dailyLogCalendarYear = year;
+                STATE.dailyLogOpenMenuItemId = null;
+                this.renderDailyLogPage();
+            }
+        });
+
+        document.getElementById('daily-log-month-select')?.addEventListener('change', (event) => {
+            const month = Number.parseInt(event.target.value, 10);
+            if (Number.isFinite(month) && month >= 1 && month <= 12) {
+                STATE.dailyLogCalendarMonth = month;
+                STATE.dailyLogOpenMenuItemId = null;
+                this.renderDailyLogPage();
+            }
+        });
+
+        document.getElementById('daily-log-calendar-grid')?.addEventListener('click', (event) => {
+            const cell = event.target.closest('.daily-log-day-cell[data-date-key]');
+            if (!cell) return;
+            STATE.dailyLogSelectedDate = cell.dataset.dateKey;
+            STATE.dailyLogOpenMenuItemId = null;
+            this.renderDailyLogPage();
+        });
+
+        document.getElementById('daily-log-star-filter-btn')?.addEventListener('click', () => {
+            STATE.dailyLogStarOnly = !STATE.dailyLogStarOnly;
+            STATE.dailyLogOpenMenuItemId = null;
+            this.renderDailyLogRecords();
+        });
+
+        document.getElementById('daily-log-add-item-btn')?.addEventListener('click', () => {
+            this.openDailyLogItemModal();
+        });
+
+        document.getElementById('daily-log-generate-btn')?.addEventListener('click', () => {
+            this.handleDailyLogGenerateClick();
+        });
+
+        document.getElementById('daily-log-items-list')?.addEventListener('click', (event) => {
+            const actionEl = event.target.closest('[data-action]');
+            const row = actionEl?.closest('.daily-log-item-row');
+            if (!actionEl || !row?.dataset.id) return;
+            event.stopPropagation();
+            const itemId = row.dataset.id;
+            const action = actionEl.dataset.action;
+            if (action === 'toggle-daily-log-menu') {
+                STATE.dailyLogOpenMenuItemId = STATE.dailyLogOpenMenuItemId === itemId ? null : itemId;
+                this.renderDailyLogRecords();
+            } else if (action === 'star-daily-log-item') {
+                this.toggleDailyLogItemStar(itemId);
+            } else if (action === 'edit-daily-log-item') {
+                this.openDailyLogItemModal(itemId);
+            } else if (action === 'copy-daily-log-item') {
+                this.copyDailyLogItem(itemId);
+            } else if (action === 'delete-daily-log-item') {
+                this.deleteDailyLogItem(itemId);
+            }
+        });
+
+        // ★ 点击每日记录页外侧空白区域时自动收起单条气泡菜单。
+        document.getElementById('view-daily-log')?.addEventListener('click', (event) => {
+            if (!STATE.dailyLogOpenMenuItemId) return;
+            if (event.target.closest('.daily-log-item-menu') || event.target.closest('.daily-log-more-btn')) return;
+            STATE.dailyLogOpenMenuItemId = null;
+            this.renderDailyLogRecords();
+        });
+
+        document.getElementById('daily-log-item-cancel-btn')?.addEventListener('click', () => this.closeDailyLogItemModal());
+        document.getElementById('daily-log-item-save-btn')?.addEventListener('click', () => this.saveDailyLogItemFromModal());
+        document.getElementById('modal-daily-log-item')?.addEventListener('click', (event) => {
+            if (event.target === document.getElementById('modal-daily-log-item')) {
+                this.closeDailyLogItemModal();
+            }
         });
 
         document.getElementById('explore-heart-note-btn')?.addEventListener('click', (event) => {
