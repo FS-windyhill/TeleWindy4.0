@@ -10983,7 +10983,7 @@ const App = {
             const isFuture = dateKey > todayKey;
 
             let markerHtml = '';
-            if (hasItems && record.mood?.emoji) {
+            if (record?.mood?.emoji) {
                 markerHtml = `<span class="daily-log-day-marker" title="${this.escapeHtml(record.mood.label || '')}">${this.escapeHtml(record.mood.emoji)}</span>`;
             } else if (hasItems) {
                 markerHtml = '<span class="daily-log-day-marker"><span class="daily-log-dot-recorded"></span></span>';
@@ -11028,9 +11028,11 @@ const App = {
         const isFuture = dateKey > todayKey;
         const record = DailyLog.getDayRecord(dateKey);
         const allItems = record?.items || [];
-        const visibleItems = STATE.dailyLogStarOnly
+        const filteredItems = STATE.dailyLogStarOnly
             ? allItems.filter(item => item?.isStarred === true)
             : allItems;
+        // ★ 星标置顶，多星标按星标时间倒序排在最前。
+        const visibleItems = DailyLog.sortItems(filteredItems);
         const hasChat = !isFuture && DailyLog.collectUserMessagesForDate(STATE.contacts, dateKey).messages.length > 0;
 
         if (dateLabel) dateLabel.textContent = isToday ? `${dateKey} · 今天` : dateKey;
@@ -11147,7 +11149,7 @@ const App = {
         const record = DailyLog.getDayRecord(dateKey);
         if (record?.isGenerating) return;
         if (record && (record.settled || record.items?.length)) {
-            if (!confirm('要重新生成这一天的每日记录吗？（你手动新增/修改的条目会保留）')) return;
+            if (!confirm('要重新生成这一天的每日记录吗？（你手动新增/修改及星标的条目会保留）')) return;
         }
         STATE.dailyLogOpenMenuItemId = null;
         await this.generateDailyLogStandalone(dateKey, { silent: false });
@@ -19895,25 +19897,18 @@ const App = {
 
             const contact = STATE.contacts.find(c => c.id === STATE.currentContactId);
             if (!contact) return;
-            
-            // 为了兼容你以前的旧记录，我们把 dateVal 转换成 Dec.14 格式作为备选项
-            const dateObj = new Date(dateVal);
-            const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-            const oldFormatStr = `${months[dateObj.getMonth()]}.${String(dateObj.getDate()).padStart(2, '0')}`;
-
-
 
             // ★★★ 核心修复：按优先级查找 ★★★
-            // 第1步：优先精确匹配新格式 (如 2027-04-01)
-            let targetIndex = contact.history.findIndex(msg => 
-                msg.timestamp && msg.timestamp.startsWith(dateVal)
+            // 第1步：优先精确匹配新格式 timestamp (如 2026-04-16)
+            let targetIndex = contact.history.findIndex(msg =>
+                msg && msg.timestamp && msg.timestamp.startsWith(dateVal)
             );
 
-            // 第2步：如果新格式没找到，才去历史记录里找对应的老格式 (如 Apr.01)
-            if (targetIndex === -1) {
-                targetIndex = contact.history.findIndex(msg => 
-                    msg.timestamp && msg.timestamp.startsWith(oldFormatStr)
-                );
+            // 第2步：复用 DailyLog 统一日期推演，兼容上古格式（timestamp 的 Dec.13 与 content 开头 [Dec.13 00:25]）
+            //        并精确区分 2025-12-13 与 2026-12-13，不会把去年旧记录错当成今年。
+            if (targetIndex === -1 && typeof DailyLog !== 'undefined' && typeof DailyLog.resolveHistoryDateKeys === 'function') {
+                const resolvedDateKeys = DailyLog.resolveHistoryDateKeys(contact.history);
+                targetIndex = resolvedDateKeys.indexOf(dateVal);
             }
 
             if (targetIndex !== -1) {

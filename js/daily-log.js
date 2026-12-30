@@ -12,8 +12,8 @@
 //   - getDayRecord(dateKey) / ensureDayRecord(dateKey): 查找或创建某日记录壳数据
 //   - getRecord(dateKey): getDayRecord 别名
 //   - hasVisibleContent(record): 判断某天是否有可展示的条目
-//   - parseMessageDateKey(msg) / getMessageTimeLabel(msg): 复用统一消息日期提取
-//   - cleanUserMessageContent(msg): 经统一可见历史清洗用户发言
+//   - parseMessageDateKey(msg) / parseLegacyDateParts(msg) / resolveHistoryDateKeys(history): 新旧时间戳解析与逆向跨年推演
+//   - getMessageTimeLabel(msg) / cleanUserMessageContent(msg): 提取时间标签并清洗用户发言（兼容上古前缀）
 //   - collectUserMessagesForDate(contacts, dateKey): 跨所有角色提取某天纯 User 发言及活跃角色列表
 //   - getUserChatDateSetForMonth(contacts, year, month): 扫描某月存在 User 发言的日期集合（日历浅色圆点用）
 //   - shouldAutoSettleDate(dateKey): 判断某天是否符合水位线且尚未自动结算
@@ -23,7 +23,8 @@
 //   - normalizeMood(rawMood) / normalizeItem(rawItem, index): 规范化状态戳与单条锚点快照
 //   - extractDailyLogFromObject(data): 从已解析的 JSON 对象中提取每日记录（兼容顺风车与独立模式）
 //   - parseAiDailyLog(rawText): 解析并校验独立通道返回的每日记录 JSON
-//   - mergeAiResultIntoDay(dateKey, parsed): 合并 AI 结果并保留所有 isManual=true 的手动防覆盖条目
+//   - mergeAiResultIntoDay(dateKey, parsed): 合并 AI 结果并保留所有手动/星标防覆盖条目
+//   - sortItems(items): 星标置顶（多星标按星标时间倒序），非星标保持原序
 //   - addManualItem / updateItem / toggleItemStar / deleteItem / formatItemCopyText: 条目增删改、星标与复制
 // =========================================
 
@@ -127,6 +128,7 @@ const DailyLog = {
             item.tag = String(item.tag || '').trim();
             item.detail = String(item.detail || '').trim();
             item.isStarred = item.isStarred === true;
+            item.starredAt = item.isStarred ? (Number(item.starredAt) || Number(item.updatedAt) || 0) : 0;
             item.isManual = item.isManual === true;
         });
         return record;
@@ -134,6 +136,89 @@ const DailyLog = {
 
     hasVisibleContent(record) {
         return Boolean(record && Array.isArray(record.items) && record.items.length > 0);
+    },
+
+    // ★ 上古版本（2025.11底 ~ 2026.04.16）英文月份缩写映射，兼容带点/不带点及 Sept。
+    LEGACY_MONTH_MAP: {
+        jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+        jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12
+    },
+
+    parseLegacyDateParts(msg) {
+        // ★ 兼容上古格式：msg.timestamp 中的 "Dec.13 00:25" 或 msg.content 开头的 "[Dec.13 00:25]"。
+        const legacyRe = /^(?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.?\s*(\d{1,2})\s+(\d{1,2}):(\d{2}))/i;
+        const timestamp = String(msg?.timestamp || '').trim();
+        let match = timestamp.match(legacyRe);
+
+        if (!match) {
+            const content = String(msg?.content || '').trimStart();
+            match = content.match(/^\[(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.?\s*(\d{1,2})\s+(\d{1,2}):(\d{2})\]/i);
+        }
+        if (!match) return null;
+
+        const month = this.LEGACY_MONTH_MAP[match[1].toLowerCase()];
+        const day = Number.parseInt(match[2], 10);
+        const hour = Number.parseInt(match[3], 10);
+        const minute = Number.parseInt(match[4], 10);
+        if (!month || day < 1 || day > 31 || hour > 23 || minute > 59) return null;
+
+        return {
+            month,
+            day,
+            time: `${this.pad(hour)}:${this.pad(minute)}`
+        };
+    },
+
+    resolveHistoryDateKeys(history = []) {
+        // ★★★ 统一解析单角色历史记录的本地日期 YYYY-MM-DD（只读，不修改原消息）★★★
+        // 1. 新格式消息直接取 YYYY-MM-DD；
+        // 2. 上古无年份格式（2025.11底 ~ 2026.04.16，如 Dec.13 / Apr.16）从后往前按后续新格式锚点逆推年份，
+        //    遇到月份倒挂（如 1 月前面是 12 月）自动跨年减 1；若全程无新格式锚点，则 1~6 月锚定 2026、7~12 月锚定 2025。
+        const list = Array.isArray(history) ? history : [];
+        const resolved = new Array(list.length).fill('');
+        const legacyParts = new Array(list.length).fill(null);
+
+        for (let i = 0; i < list.length; i++) {
+            const msg = list[i];
+            if (!msg) continue;
+            const modern = this.parseMessageDateKey(msg);
+            if (modern) {
+                resolved[i] = modern;
+            } else {
+                legacyParts[i] = this.parseLegacyDateParts(msg);
+            }
+        }
+
+        let anchor = null; // { year, month, day }
+        for (let i = list.length - 1; i >= 0; i--) {
+            if (resolved[i]) {
+                const [y, m, d] = resolved[i].split('-').map(Number);
+                anchor = { year: y, month: m, day: d };
+                continue;
+            }
+            const legacy = legacyParts[i];
+            if (!legacy) continue;
+
+            let year;
+            if (anchor) {
+                year = anchor.year;
+                // ★ 往前翻时若上古日期的月日反而晚于后面的锚点，说明跨回上一年。
+                if (legacy.month > anchor.month || (legacy.month === anchor.month && legacy.day > anchor.day)) {
+                    year -= 1;
+                }
+            } else {
+                // ★ 纯上古沉睡角色无新格式锚点时，按 2025年底 ~ 2026年初历史窗口定锚。
+                year = legacy.month <= 6 ? 2026 : 2025;
+            }
+
+            const dateKey = `${year}-${this.pad(legacy.month)}-${this.pad(legacy.day)}`;
+            if (this.isValidDateKey(dateKey)) {
+                resolved[i] = dateKey;
+                anchor = { year, month: legacy.month, day: legacy.day };
+            }
+        }
+
+        return resolved;
     },
 
     parseMessageDateKey(msg) {
@@ -149,19 +234,24 @@ const DailyLog = {
     },
 
     getMessageTimeLabel(msg) {
-        if (typeof CharacterMemory !== 'undefined' && typeof CharacterMemory.getMessageTimeLabel === 'function') {
-            return CharacterMemory.getMessageTimeLabel(msg);
-        }
+        const modernTime = (typeof CharacterMemory !== 'undefined' && typeof CharacterMemory.getMessageTimeLabel === 'function')
+            ? CharacterMemory.getMessageTimeLabel(msg)
+            : '';
+        if (modernTime && modernTime !== '--:--') return modernTime;
+
         const timestamp = String(msg?.timestamp || '').trim();
         const direct = timestamp.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})/);
         if (direct) return direct[2];
         const content = String(msg?.content || '');
         const prefixed = content.match(/^\[(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\]/);
-        return prefixed ? prefixed[2] : '--:--';
+        if (prefixed) return prefixed[2];
+
+        const legacy = this.parseLegacyDateParts(msg);
+        return legacy ? legacy.time : '--:--';
     },
 
     cleanUserMessageContent(msg) {
-        // ★ 复用统一 AI 可见历史清洗逻辑，剔除系统标记与不可见内容，并避免超长粘贴刷爆 token。
+        // ★ 复用统一 AI 可见历史清洗逻辑，剔除系统标记、上古日期前缀与不可见内容，避免超长粘贴刷爆 token。
         let text = '';
         if (typeof HistoryVisibility !== 'undefined' && typeof HistoryVisibility.buildVisibleMessage === 'function') {
             const visible = HistoryVisibility.buildVisibleMessage(msg, {
@@ -172,6 +262,7 @@ const DailyLog = {
         } else {
             text = String(msg?.content || '');
         }
+        text = text.replace(/^\[(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.?\s*\d{1,2}\s+\d{1,2}:\d{2}\]\s*/i, '');
         return text.replace(/\s+/g, ' ').trim().slice(0, 900);
     },
 
@@ -181,20 +272,22 @@ const DailyLog = {
 
         (Array.isArray(contacts) ? contacts : []).forEach((contact, contactIndex) => {
             if (!contact || !Array.isArray(contact.history)) return;
+            const dateKeys = this.resolveHistoryDateKeys(contact.history);
             contact.history.forEach((msg, msgIndex) => {
                 if (!msg || msg.role !== 'user' || !msg.content) return;
-                if (this.parseMessageDateKey(msg) !== dateKey) return;
+                if (dateKeys[msgIndex] !== dateKey) return;
                 const content = this.cleanUserMessageContent(msg);
                 if (!content) return;
 
+                const timeLabel = this.getMessageTimeLabel(msg);
                 activeContactIdSet.add(contact.id);
                 messages.push({
                     contactId: contact.id,
                     contactName: contact.name || '角色',
-                    time: this.getMessageTimeLabel(msg),
+                    time: timeLabel,
                     content,
                     // ★ 同一分钟内按原消息顺序稳定排序，避免跨角色合并后顺序抖动。
-                    sortOrder: `${this.getMessageTimeLabel(msg)}_${String(contactIndex).padStart(4, '0')}_${String(msgIndex).padStart(6, '0')}`
+                    sortOrder: `${timeLabel}_${String(contactIndex).padStart(4, '0')}_${String(msgIndex).padStart(6, '0')}`
                 });
             });
         });
@@ -207,15 +300,16 @@ const DailyLog = {
     },
 
     getUserChatDateSetForMonth(contacts = STATE.contacts || [], year, month) {
-        // ★ month 为 1-12；仅扫描落在该月 YYYY-MM 前缀内的 user 消息，供日历渲染浅色小圆点。
+        // ★ month 为 1-12；扫描落在该月 YYYY-MM 前缀内的 user 消息（兼容上古英文月格式），供日历渲染浅色小圆点。
         const prefix = `${year}-${this.pad(month)}-`;
         const dateSet = new Set();
 
         (Array.isArray(contacts) ? contacts : []).forEach(contact => {
             if (!contact || !Array.isArray(contact.history)) return;
-            contact.history.forEach(msg => {
+            const dateKeys = this.resolveHistoryDateKeys(contact.history);
+            contact.history.forEach((msg, msgIndex) => {
                 if (!msg || msg.role !== 'user' || !msg.content) return;
-                const dateKey = this.parseMessageDateKey(msg);
+                const dateKey = dateKeys[msgIndex];
                 if (!dateKey || !dateKey.startsWith(prefix) || dateSet.has(dateKey)) return;
                 if (this.cleanUserMessageContent(msg)) {
                     dateSet.add(dateKey);
@@ -278,19 +372,18 @@ const DailyLog = {
     },
 
     getPiggybackPromptLines() {
-        // ★ 顺风车模式下附加给记忆总结的 JSON 扩展约束，强调现实生活隔离，严防 RP 剧情串味。
+        // ★ 顺风车模式下附加给记忆总结的 JSON 扩展约束：明确 mood 与事件分工，配显式黑名单防小模型记起居流水账。
         return [
             '',
             '【附加字段：用户的每日记录（服务于用户个人生活备忘）】',
             '请在同一个 JSON 中额外增加以下两个字段：',
-            '- "mood": {"emoji":"单个贴切Emoji","label":"2到4字状态基调词"}，若当天没有聊及用户的现实生活日常则填 null。',
+            '- "mood": {"emoji":"单个贴切Emoji","label":"2到4字状态基调词"}，用于承载用户当天整体情绪或状态基调（如焦虑、疲惫、充实）；若当天全为虚构剧情则填 null。',
             '- "daily_log": [{"tag":"2到6字锚点标签","detail":"8到22字去主语大白话快照"}]。',
             '每日记录硬性要求：',
-            '- 仅从用户的发言中提取用户在现实生活中的真实经历、饮食、事务推进、消费娱乐、际遇吐槽、身体/情绪状态或备忘计划。',
-            '- 严禁混入角色扮演（RP/虚构剧本）设定剧情，严禁把 AI 角色的经历或 AI 单方面的提议算作用户做过的事。',
-            '- 一件事独立占一条，条数 0~N 自然浮动，不要为了凑数强行编造，也不要把多件事缩写硬塞进一条。',
-            '- tag 不带 # 号；detail 禁止出现主语（不准写“用户/我/今天”），禁止抒情过渡词和电报式缩写。',
-            '- 若当天用户没有任何现实生活日常分享，daily_log 返回空数组 [] 且 mood 返回 null。'
+            '- 筛选尺子（一周后回看测试）：daily_log 只记录“一周后回头看仍知道今天具体干了什么/发生了什么”的现实实质事件（如具体餐食、推进/完成的工作学习事务、出门去了哪或见了谁、消费购物、看过的作品、具体小插曲、明确记下的备忘计划）。',
+            '- 明确忽略（禁止写进 daily_log）：① 日常起居流水账（起床、洗漱、刚洗完澡、吹头发、躺床上、准备睡觉、喝水、日常犯困）；② 无具体导火索事件的泛泛情绪与碎碎念（睡前焦虑、好累、emo、好无聊、不想上班——这些只放进 mood，不占 daily_log 条目）；③ 寒暄闲聊与角色扮演（RP/虚构剧本）剧情，以及 AI 单方面的提议。',
+            '- 宁缺毋滥：一件事独立占一条，条数 0~N 自然浮动，绝不拿琐事凑数；若当天只有起居流水账或纯情绪倾诉，daily_log 返回空数组 []，mood 可照常保留当日基调。',
+            '- tag 不带 # 号；detail 禁止出现主语（不准写“用户/我/今天”），禁止抒情过渡词和电报式缩写。'
         ];
     },
 
@@ -306,22 +399,27 @@ const DailyLog = {
     buildStandaloneMessages(contacts, dateKey) {
         const { messages } = this.collectUserMessagesForDate(contacts, dateKey);
         const prompt = [
-            '你是一个冷静、克制、客观的个人生活备忘整理助手。',
+            '你是一个冷静、克制、重筛选的个人生活事件整理助手。',
             '下面提供了用户在某一天聊天中自己发出的所有发言（已省略对话方的回复）。',
-            '请你从中提炼出用户当天在【现实生活】中真正经历或提及的事件，整理成“锚点标签 + 一句话快照”形式的每日记录，并给出一个极简的当日状态戳。',
+            '请你从中只提炼出用户当天在【现实生活】中实际发生的实质事件，整理成“锚点标签 + 一句话快照”形式的每日记录，并单独用 mood 概括当日整体状态基调。',
             '请只返回合法 JSON，不要 Markdown 代码块，不要任何额外解释。',
             '',
             'JSON 格式必须是：',
             '{"mood":{"emoji":"🍵","label":"充实平静"},"daily_log":[{"tag":"季度PPT","detail":"熬到下午终于定稿提交"},{"tag":"螺蛳粉","detail":"中午点外卖加了炸蛋，很满足"}]}',
             '',
             '硬性要求：',
-            '- 仅提取用户在现实生活中的真实动态：饮食、工作学习事务、出行消费、娱乐、际遇吐槽、身体与情绪状态、待办备忘。',
-            '- 严禁混入角色扮演（RP/虚构剧本/异世界设定）中的虚构剧情；如果当天全部都是虚构角色扮演或无实质生活内容，返回 {"mood":null,"daily_log":[]}。',
-            '- 一件事独立占一条，条数 0~N 自然浮动，不要强行凑条数，也绝不要为了省条数把多件事缩写成电报文硬塞进一条。',
+            '- 筛选尺子（一周后回看测试）：daily_log 只记录“一周后回头看，能让人想起今天具体干了什么、发生了什么”的实质事件——例如推进/完成的具体事务、出门去了哪或见了谁、吃了什么具体的饭菜、消费购物、看了什么作品、遇到的具体小插曲、明确记下的备忘计划。',
+            '- mood 与 daily_log 严格分工：单纯的情绪与感受（如睡前焦虑、好累、emo、开心）只用来决定 mood，禁止单独作为条目写进 daily_log；只有当情绪绑定了具体导火索事件（如“被甲方临时改需求气到”）时，才记录那个事件本身。',
+            '- 明确忽略（禁止写进 daily_log）：',
+            '  1) 每天都会重复的日常起居流水账：起床、洗漱、刚洗完澡、吹头发、躺床上、准备睡觉、喝水、日常犯困；',
+            '  2) 无具体事件支撑的泛泛情绪与碎碎念：睡前焦虑、好无聊、不想上班、单纯发呆；',
+            '  3) 聊天寒暄与元对话：早安/晚安、在干嘛、随便聊聊；',
+            '  4) 角色扮演（RP/虚构剧本/异世界设定）中的虚构剧情。',
+            '- 宁缺毋滥：一件事独立占一条，条数 0~N 自然浮动，绝不拿琐事凑数，也绝不把多件事缩写硬塞进一条。若当天只有起居流水账或纯情绪倾诉而无具体事件，daily_log 返回 []（mood 可保留当日基调）；若全为虚构 RP 剧情，返回 {"mood":null,"daily_log":[]}。',
             '- tag 为 2~6 字核心名词或动宾短语锚点，不要带 # 号。',
             '- detail 为 8~22 字大白话快照，禁止写主语（禁止出现“用户/我/今天/ta”），禁止抒情连接词和生造简写。',
             '- 若用户在多段发言中重复提到同一件事，请自动合并去重为一条。',
-            '- mood 的 emoji 只放 1 个贴切 Emoji，label 为 2~4 字中文状态词；无有效日常时 mood 为 null。',
+            '- mood 的 emoji 只放 1 个贴切 Emoji，label 为 2~4 字中文状态词；无法判断或纯 RP 时 mood 为 null。',
             '',
             `日期：${dateKey}`,
             '',
@@ -384,7 +482,8 @@ const DailyLog = {
         const items = rawList
             .map((entry, index) => this.normalizeItem(entry, index))
             .filter(Boolean);
-        const mood = items.length ? this.normalizeMood(data.mood || data.daily_mood) : null;
+        // ★ 允许“有当日情绪基调 mood，但没有实质事件 daily_log: []”的克制输出，不拿琐事凑数。
+        const mood = this.normalizeMood(data.mood || data.daily_mood);
         return { mood, items };
     },
 
@@ -404,16 +503,34 @@ const DailyLog = {
 
     mergeAiResultIntoDay(dateKey, parsed) {
         const record = this.ensureDayRecord(dateKey);
-        // ★ 防覆盖锁：保留所有用户手动新增或编辑过的条目，仅刷新 AI 生成的条目。
-        const retainedManual = (record.items || []).filter(item => item && item.isManual === true);
+        // ★ 防覆盖锁：保留所有用户手动新增/编辑过以及已星标的条目，仅刷新普通 AI 条目。
+        const retained = (record.items || []).filter(item => item && (item.isManual === true || item.isStarred === true));
         const aiItems = Array.isArray(parsed?.items) ? parsed.items : [];
-        record.items = [...aiItems, ...retainedManual];
+        record.items = [...aiItems, ...retained];
         record.mood = parsed?.mood || (record.items.length ? record.mood : null);
         record.settled = true;
         record.error = '';
         record.isGenerating = false;
         record.updatedAt = Date.now();
         return record;
+    },
+
+    sortItems(items = []) {
+        // ★ 星标条目统一置顶，多个星标按星标时间倒序（最新星标的排在第一行）；非星标保持原有顺序。
+        return (Array.isArray(items) ? items : [])
+            .map((item, index) => ({ item, index }))
+            .sort((a, b) => {
+                const aStar = a.item?.isStarred === true ? 1 : 0;
+                const bStar = b.item?.isStarred === true ? 1 : 0;
+                if (aStar !== bStar) return bStar - aStar;
+                if (aStar === 1) {
+                    const aTime = Number(a.item?.starredAt) || Number(a.item?.updatedAt) || 0;
+                    const bTime = Number(b.item?.starredAt) || Number(b.item?.updatedAt) || 0;
+                    if (aTime !== bTime) return bTime - aTime;
+                }
+                return a.index - b.index;
+            })
+            .map(entry => entry.item);
     },
 
     addManualItem(dateKey, tag, detail) {
@@ -450,13 +567,15 @@ const DailyLog = {
         return item;
     },
 
-    toggleItemStar(dateKey, itemId) {
+    toggleItemStar(dateKey, itemId, now = Date.now()) {
         const record = this.getDayRecord(dateKey);
         const item = record?.items?.find(entry => entry && entry.id === itemId);
         if (!item) return null;
         item.isStarred = item.isStarred !== true;
-        item.updatedAt = Date.now();
-        record.updatedAt = Date.now();
+        // ★ 记录星标时间戳用于多星标倒序置顶；取消星标时清零。
+        item.starredAt = item.isStarred ? now : 0;
+        item.updatedAt = now;
+        record.updatedAt = now;
         return item;
     },
 

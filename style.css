@@ -15685,6 +15685,8 @@ body.dark-mode .daily-log-records-card {
 .daily-log-nav-btn {
     width: 30px;
     height: 30px;
+    padding: 0;
+    box-sizing: border-box;
     border-radius: 8px;
     border: 1px solid rgba(100, 100, 100, 0.16);
     background: rgba(255, 255, 255, 0.55);
@@ -15694,11 +15696,14 @@ body.dark-mode .daily-log-records-card {
     justify-content: center;
     cursor: pointer;
     flex-shrink: 0;
+    -webkit-appearance: none;
+    appearance: none;
 }
 
 .daily-log-nav-btn svg {
-    width: 16px;
-    height: 16px;
+    width: 17px;
+    height: 17px;
+    flex: none;
 }
 
 body.dark-mode .daily-log-nav-btn {
@@ -15952,6 +15957,8 @@ body.dark-mode .daily-log-mood-badge {
 .daily-log-head-btn {
     width: 30px;
     height: 30px;
+    padding: 0;
+    box-sizing: border-box;
     border-radius: 8px;
     border: 1px solid rgba(100, 100, 100, 0.2);
     background: rgba(255, 255, 255, 0.62);
@@ -15960,11 +15967,15 @@ body.dark-mode .daily-log-mood-badge {
     align-items: center;
     justify-content: center;
     cursor: pointer;
+    flex-shrink: 0;
+    -webkit-appearance: none;
+    appearance: none;
 }
 
 .daily-log-head-btn svg {
-    width: 15px;
-    height: 15px;
+    width: 17px;
+    height: 17px;
+    flex: none;
 }
 
 .daily-log-head-btn.active {
@@ -16107,6 +16118,8 @@ body.dark-mode .daily-log-item-detail {
 .daily-log-more-btn {
     width: 38px;
     min-height: 38px;
+    padding: 0;
+    box-sizing: border-box;
     border-radius: 9px;
     border: 1px solid rgba(100, 100, 100, 0.18);
     background: rgba(255, 255, 255, 0.48);
@@ -16116,11 +16129,14 @@ body.dark-mode .daily-log-item-detail {
     justify-content: center;
     cursor: pointer;
     flex-shrink: 0;
+    -webkit-appearance: none;
+    appearance: none;
 }
 
 .daily-log-more-btn svg {
-    width: 16px;
-    height: 16px;
+    width: 17px;
+    height: 17px;
+    flex: none;
 }
 
 body.dark-mode .daily-log-more-btn {

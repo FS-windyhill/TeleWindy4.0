@@ -178,3 +178,103 @@ test('顺风车 JSON 解析、防覆盖锁、星标、复制与删除后保留 s
     assert.equal(DailyLog.getDayRecord('2026-12-29').items.length, 0);
     assert.equal(DailyLog.getDayRecord('2026-12-29').settled, true);
 });
+
+test('星标防覆盖锁与置顶排序：未手动修改的星标项 reroll 不丢失，多星标按时间倒序排在最前', () => {
+    const { DailyLog } = loadDailyLogEnv();
+
+    DailyLog.mergeAiResultIntoDay('2026-12-29', {
+        mood: { emoji: '🍵', label: '充实' },
+        items: [
+            { id: 'a1', tag: '早咖啡', detail: '楼下买了冰美式', isStarred: false, isManual: false },
+            { id: 'a2', tag: '螺蛳粉', detail: '加了炸蛋很满足', isStarred: false, isManual: false },
+            { id: 'a3', tag: '看电影', detail: '晚上二刷了老片', isStarred: false, isManual: false }
+        ]
+    });
+
+    // 先星标 a2，再星标 a3（均未手动修改，isManual 仍为 false）
+    DailyLog.toggleItemStar('2026-12-29', 'a2', 1000);
+    DailyLog.toggleItemStar('2026-12-29', 'a3', 2000);
+
+    // 排序检查：最新星标 a3 在第一行，其次 a2，最后非星标 a1
+    const sorted = DailyLog.sortItems(DailyLog.getDayRecord('2026-12-29').items);
+    assert.deepEqual(Array.from(sorted, item => item.id), ['a3', 'a2', 'a1']);
+
+    // 重新生成（reroll）时：未星标的 a1 被替换，星标的 a2/a3 全部保留且继续置顶倒序
+    DailyLog.mergeAiResultIntoDay('2026-12-29', {
+        mood: { emoji: '☀️', label: '愉快' },
+        items: [
+            { id: 'b1', tag: '散步', detail: '饭后沿着河边走了半小时', isStarred: false, isManual: false }
+        ]
+    });
+    const afterReroll = DailyLog.sortItems(DailyLog.getDayRecord('2026-12-29').items);
+    assert.deepEqual(Array.from(afterReroll, item => item.id), ['a3', 'a2', 'b1']);
+
+    // 纯情绪倾诉无具体事件时，允许保留当日 mood 状态戳且 daily_log 为空数组
+    const moodOnly = DailyLog.parseAiDailyLog('{"mood":{"emoji":"🌧️","label":"睡前焦虑"},"daily_log":[]}');
+    assert.equal(moodOnly.items.length, 0);
+    assert.equal(moodOnly.mood.emoji, '🌧️');
+    assert.equal(moodOnly.mood.label, '睡前焦虑');
+});
+
+test('上古时间戳兼容（2025.12.13 ~ 2026.04.16）：跨年逆推年份、剥离前缀、按月圆点与搜索精准区分年份', () => {
+    const legacyContacts = [
+        {
+            id: 'c_old',
+            name: '章章',
+            history: [
+                { role: 'user', content: '[Dec.13 00:07] 睡啦' },
+                { role: 'user', content: '[Dec.13 00:25] 可以！！可以呀！！' },
+                { role: 'assistant', timestamp: 'Dec.13 00:26', content: '晚安' },
+                { role: 'user', timestamp: 'Dec.31 23:55', content: '跨年啦' },
+                { role: 'user', content: '[Jan.01 00:05] 新年快乐' },
+                { role: 'user', content: '[Apr.16 10:18] 上古格式最后一天' },
+                { role: 'user', timestamp: '2026-04-16 18:00', content: '下午换成新格式了' }
+            ]
+        },
+        {
+            id: 'c_dormant',
+            name: '沉睡老角色',
+            history: [
+                { role: 'user', content: '[Dec.20 14:00] 只有2025年底聊过' }
+            ]
+        }
+    ];
+    const { DailyLog } = loadDailyLogEnv({ contacts: legacyContacts });
+
+    const resolved = DailyLog.resolveHistoryDateKeys(legacyContacts[0].history);
+    assert.deepEqual(Array.from(resolved), [
+        '2025-12-13',
+        '2025-12-13',
+        '2025-12-13',
+        '2025-12-31',
+        '2026-01-01',
+        '2026-04-16',
+        '2026-04-16'
+    ]);
+
+    // 沉睡纯上古角色：Dec 自动落到 2025，不会误判成 2026
+    const dormantResolved = DailyLog.resolveHistoryDateKeys(legacyContacts[1].history);
+    assert.deepEqual(Array.from(dormantResolved), ['2025-12-20']);
+
+    // 日历按月圆点扫描：2025-12 命中 13/20/31，2026-12 不误命中
+    const dec2025 = DailyLog.getUserChatDateSetForMonth(legacyContacts, 2025, 12);
+    assert.equal(dec2025.has('2025-12-13'), true);
+    assert.equal(dec2025.has('2025-12-20'), true);
+    assert.equal(dec2025.has('2025-12-31'), true);
+    const dec2026 = DailyLog.getUserChatDateSetForMonth(legacyContacts, 2026, 12);
+    assert.equal(dec2026.has('2026-12-13'), false);
+
+    // 提取 2025-12-13 纯 User 发言：自动剥离 [Dec.13 00:07] 前缀且保留准确时间标签
+    const dec13Msgs = DailyLog.collectUserMessagesForDate(legacyContacts, '2025-12-13').messages;
+    assert.equal(dec13Msgs.length, 2);
+    assert.equal(dec13Msgs[0].time, '00:07');
+    assert.equal(dec13Msgs[0].content, '睡啦');
+    assert.equal(dec13Msgs[1].time, '00:25');
+    assert.equal(dec13Msgs[1].content, '可以！！可以呀！！');
+
+    // 2026-04-16 新旧混合同一天：两条都能一起捞出来
+    const apr16Msgs = DailyLog.collectUserMessagesForDate(legacyContacts, '2026-04-16').messages;
+    assert.equal(apr16Msgs.length, 2);
+    assert.equal(apr16Msgs[0].content, '上古格式最后一天');
+    assert.equal(apr16Msgs[1].content, '下午换成新格式了');
+});
