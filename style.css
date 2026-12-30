@@ -16159,7 +16159,6 @@ body.dark-mode .daily-log-more-btn {
     border: 0;
     border-radius: 10px;
     background: rgba(255, 255, 255, .96);
-    box-shadow: 0 4px 22px rgba(0, 0, 0, .22);
     color: #333;
     display: flex;
     flex-direction: column;
